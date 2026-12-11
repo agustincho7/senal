@@ -245,7 +245,9 @@ namespace Senal
             go.transform.localRotation = rot ?? Quaternion.identity;
             var tm = go.AddComponent<TextMesh>();
             tm.text = text;
-            tm.characterSize = size;
+            // Con fontSize 48 cada letra mide unas 5 veces characterSize: lo compensamos
+            // para que "size" sea más o menos la altura de la letra en metros.
+            tm.characterSize = size * 0.2f;
             tm.fontSize = 48;
             tm.anchor = TextAnchor.MiddleCenter;
             tm.color = new Color(0.9f, 0.9f, 0.8f);

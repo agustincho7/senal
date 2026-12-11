@@ -21,11 +21,17 @@ namespace Senal
             {
                 if (s_Base == null)
                 {
-                    // Tomamos el material por defecto de una primitiva, así funciona
-                    // igual con el pipeline integrado o con URP.
-                    var tmp = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                    s_Base = new Material(tmp.GetComponent<Renderer>().sharedMaterial);
-                    Object.Destroy(tmp);
+                    // Material guardado en Resources: así el shader entra en el build.
+                    // (El material por defecto de las primitivas no alcanza: en el build
+                    // el shader Standard se descarta y todo sale magenta.)
+                    var asset = Resources.Load<Material>("SenalBase");
+                    if (asset != null) s_Base = new Material(asset);
+                    else
+                    {
+                        var tmp = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                        s_Base = new Material(tmp.GetComponent<Renderer>().sharedMaterial);
+                        Object.Destroy(tmp);
+                    }
                 }
                 return s_Base;
             }

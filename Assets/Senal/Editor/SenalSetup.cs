@@ -8,6 +8,7 @@ using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 
 namespace Senal.EditorTools
@@ -49,6 +50,8 @@ namespace Senal.EditorTools
             if (AssetDatabase.LoadAssetAtPath<SenalConfig>(ResourcesDir + "/SenalConfig.asset") == null)
                 AssetDatabase.CreateAsset(ScriptableObject.CreateInstance<SenalConfig>(), ResourcesDir + "/SenalConfig.asset");
 
+            EnsureMaterials();
+
             var player = SavePrefab(BuildPlayer(), PrefabDir + "/Jugador.prefab");
             var creature = SavePrefab(BuildCreature(), PrefabDir + "/Criatura.prefab");
             var gameState = SavePrefab(BuildGameState(), PrefabDir + "/GameState.prefab");
@@ -77,6 +80,43 @@ namespace Senal.EditorTools
         {
             if (!File.Exists(ScenePath)) Setup();
             EditorSceneManager.OpenScene(ScenePath);
+        }
+
+        /// <summary>
+        /// Materiales en Resources para que el shader (y su variante con emisión) entren en el build.
+        /// Sin esto, en el .exe todo se ve magenta.
+        /// </summary>
+        static void EnsureMaterials()
+        {
+            var shader = GraphicsSettings.currentRenderPipeline != null
+                ? GraphicsSettings.currentRenderPipeline.defaultMaterial.shader
+                : Shader.Find("Standard");
+            SaveMat(ResourcesDir + "/SenalBase.mat", shader, false);
+            SaveMat(ResourcesDir + "/SenalEmisivo.mat", shader, true);
+
+            // La niebla se prende por código, así que la escena no la tiene: hay que pedir
+            // que no se descarten sus variantes del shader.
+            var gs = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset")[0]);
+            gs.FindProperty("m_FogStripping").intValue = 1;
+            gs.FindProperty("m_FogKeepLinear").boolValue = true;
+            gs.FindProperty("m_FogKeepExp").boolValue = true;
+            gs.FindProperty("m_FogKeepExp2").boolValue = true;
+            gs.ApplyModifiedProperties();
+        }
+
+        static void SaveMat(string path, Shader shader, bool emissive)
+        {
+            var m = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (m == null) { m = new Material(shader); AssetDatabase.CreateAsset(m, path); }
+            m.shader = shader;
+            m.color = Color.gray;
+            if (emissive)
+            {
+                m.EnableKeyword("_EMISSION");
+                m.SetColor("_EmissionColor", Color.white);
+                m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+            }
+            EditorUtility.SetDirty(m);
         }
 
         static void EnsureFolder(string parent, string name)
