@@ -1,0 +1,174 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Senal
+{
+    /// <summary>
+    /// Fábrica de cubos grises, materiales y sonidos generados por código.
+    /// No hay assets de arte: todo sale de acá.
+    /// </summary>
+    public static class Procedural
+    {
+        static Material s_Base;
+        static readonly Dictionary<int, Material> s_Cache = new Dictionary<int, Material>();
+
+        /// <summary>Capa para objetos que sólo ven las cámaras de seguridad (gancho "copias en cámaras").</summary>
+        public const int LayerOnlySecurityCams = 30;
+
+        static Material Base
+        {
+            get
+            {
+                if (s_Base == null)
+                {
+                    // Tomamos el material por defecto de una primitiva, así funciona
+                    // igual con el pipeline integrado o con URP.
+                    var tmp = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    s_Base = new Material(tmp.GetComponent<Renderer>().sharedMaterial);
+                    Object.Destroy(tmp);
+                }
+                return s_Base;
+            }
+        }
+
+        public static Material Mat(Color c, float emission = 0f)
+        {
+            int key = c.GetHashCode() ^ (emission.GetHashCode() * 31);
+            if (s_Cache.TryGetValue(key, out var m) && m != null) return m;
+            m = new Material(Base) { color = c };
+            if (emission > 0f)
+            {
+                m.EnableKeyword("_EMISSION");
+                m.SetColor("_EmissionColor", c * emission);
+            }
+            s_Cache[key] = m;
+            return m;
+        }
+
+        /// <summary>Material propio (no compartido) para cosas que cambian de color.</summary>
+        public static Material UniqueMat(Color c, float emission = 0f)
+        {
+            var m = new Material(Base) { color = c };
+            if (emission > 0f)
+            {
+                m.EnableKeyword("_EMISSION");
+                m.SetColor("_EmissionColor", c * emission);
+            }
+            return m;
+        }
+
+        public static GameObject Prim(PrimitiveType type, string name, Transform parent, Vector3 localPos, Vector3 scale, Color color, bool collider = true, float emission = 0f)
+        {
+            var go = GameObject.CreatePrimitive(type);
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localScale = scale;
+            go.GetComponent<Renderer>().sharedMaterial = Mat(color, emission);
+            if (!collider) Object.Destroy(go.GetComponent<Collider>());
+            return go;
+        }
+
+        public static GameObject Box(string name, Transform parent, Vector3 localPos, Vector3 scale, Color color, bool collider = true, float emission = 0f)
+            => Prim(PrimitiveType.Cube, name, parent, localPos, scale, color, collider, emission);
+
+        public static void SetEmission(Renderer r, Color c, float intensity)
+        {
+            var m = r.material; // instancia propia
+            m.color = c;
+            m.EnableKeyword("_EMISSION");
+            m.SetColor("_EmissionColor", c * intensity);
+        }
+
+        public static Color PlayerColor(ulong clientId)
+        {
+            Color[] palette =
+            {
+                new Color(0.95f, 0.55f, 0.15f), new Color(0.2f, 0.7f, 0.95f), new Color(0.55f, 0.9f, 0.3f),
+                new Color(0.9f, 0.3f, 0.75f), new Color(0.95f, 0.9f, 0.25f), new Color(0.6f, 0.45f, 0.95f)
+            };
+            return palette[(int)(clientId % (ulong)palette.Length)];
+        }
+
+        // ---------- Sonidos ----------
+        const int Rate = 44100;
+
+        static AudioClip Make(string name, float seconds, System.Func<int, float, float> f)
+        {
+            int n = Mathf.CeilToInt(seconds * Rate);
+            var data = new float[n];
+            for (int i = 0; i < n; i++) data[i] = f(i, i / (float)Rate);
+            var clip = AudioClip.Create(name, n, 1, Rate, false);
+            clip.SetData(data, 0);
+            return clip;
+        }
+
+        /// <summary>Ruido marrón grave en loop: el "respirar" de la criatura.</summary>
+        public static AudioClip Growl()
+        {
+            var rng = new System.Random(7);
+            float b = 0f;
+            return Make("gruñido", 3f, (i, t) =>
+            {
+                b = Mathf.Clamp(b + ((float)rng.NextDouble() * 2f - 1f) * 0.06f, -1f, 1f);
+                float env = 0.6f + 0.4f * Mathf.Sin(t * Mathf.PI * 2f / 3f * 2f);
+                return b * 0.8f * env;
+            });
+        }
+
+        /// <summary>Sirena que sube y baja.</summary>
+        public static AudioClip Siren()
+        {
+            float phase = 0f;
+            return Make("sirena", 2f, (i, t) =>
+            {
+                float freq = 600f + 400f * Mathf.Sin(t * Mathf.PI);
+                phase += freq / Rate;
+                return Mathf.Sign(Mathf.Sin(phase * Mathf.PI * 2f)) * 0.35f;
+            });
+        }
+
+        static AudioClip s_Bang;
+        /// <summary>Golpe ya generado (se reusa).</summary>
+        public static AudioClip BangClip => s_Bang != null ? s_Bang : (s_Bang = Bang());
+
+        /// <summary>Golpe seco (puerta, la criatura golpeando).</summary>
+        public static AudioClip Bang()
+        {
+            var rng = new System.Random(3);
+            return Make("golpe", 0.5f, (i, t) =>
+            {
+                float env = Mathf.Exp(-t * 12f);
+                return (((float)rng.NextDouble() * 2f - 1f) * 0.6f + Mathf.Sin(t * 70f * Mathf.PI * 2f) * 0.8f) * env;
+            });
+        }
+
+        /// <summary>Clic de la radio al empezar o terminar de transmitir.</summary>
+        public static AudioClip Click()
+        {
+            var rng = new System.Random(11);
+            return Make("clic", 0.08f, (i, t) => ((float)rng.NextDouble() * 2f - 1f) * Mathf.Exp(-t * 60f) * 0.5f);
+        }
+
+        /// <summary>Zumbido del generador cuando lo giran.</summary>
+        public static AudioClip Hum()
+        {
+            return Make("zumbido", 1f, (i, t) => (Mathf.Sin(t * 55f * Mathf.PI * 2f) * 0.5f + Mathf.Sin(t * 110f * Mathf.PI * 2f) * 0.25f) * 0.5f);
+        }
+
+        public static AudioSource Source(GameObject go, AudioClip clip, bool loop, float spatial, float maxDistance = 30f, float volume = 1f)
+        {
+            var s = go.AddComponent<AudioSource>();
+            s.clip = clip;
+            s.loop = loop;
+            s.spatialBlend = spatial;
+            s.rolloffMode = AudioRolloffMode.Linear;
+            s.minDistance = 1f;
+            s.maxDistance = maxDistance;
+            s.volume = volume;
+            s.playOnAwake = false;
+            s.dopplerLevel = 0f;
+            return s;
+        }
+    }
+}

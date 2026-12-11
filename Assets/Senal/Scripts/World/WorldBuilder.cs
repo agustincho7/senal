@@ -1,0 +1,384 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Senal
+{
+    /// <summary>
+    /// Arma la zona y el búnker con primitivas al iniciar (igual en todas las
+    /// computadoras) y refleja el estado de GameState: puertas, piezas, luces,
+    /// sirenas, generador, fusibles, niebla según el rol.
+    /// </summary>
+    public class WorldBuilder : MonoBehaviour
+    {
+        public static WorldBuilder Instance { get; private set; }
+
+        // Vistas
+        readonly Transform[] m_Doors = new Transform[3];
+        readonly List<GameObject> m_PieceViews = new List<GameObject>();
+        readonly List<Light> m_Floodlights = new List<Light>();
+        readonly List<Renderer> m_FloodHeads = new List<Renderer>();
+        readonly Light[] m_SirenLights = new Light[2];
+        readonly AudioSource[] m_SirenAudio = new AudioSource[2];
+        readonly List<GameObject> m_AntennaParts = new List<GameObject>();
+        readonly Dictionary<int, Renderer> m_FuseSwitches = new Dictionary<int, Renderer>();
+        Light m_AntennaLight;
+        Light[] m_BunkerLights;
+        AudioSource m_GeneratorHum;
+        Transform m_Crank;
+        Renderer m_RadioLamp, m_PowerLamp;
+        Light m_Moon;
+        Camera m_MainCam;
+
+        static readonly Color WallColor = new Color(0.32f, 0.33f, 0.34f);
+        static readonly Color FloorColor = new Color(0.16f, 0.18f, 0.15f);
+
+        void Awake()
+        {
+            Instance = this;
+            BuildZone();
+            BuildBunker();
+            SetupAtmosphere();
+        }
+
+        // ================= construcción =================
+        void BuildZone()
+        {
+            var root = new GameObject("Zona").transform;
+            float cs = ZoneLayout.CellSize;
+            int w = ZoneLayout.Width, h = ZoneLayout.Height;
+            var size = new Vector3(w * cs, 0.2f, h * cs);
+            Procedural.Box("Piso", root, ZoneLayout.Origin + new Vector3(size.x / 2f, -0.1f, size.z / 2f), size, FloorColor);
+
+            // Paredes: juntamos tramos horizontales para tener menos objetos.
+            for (int y = 0; y < h; y++)
+            {
+                int x = 0;
+                while (x < w)
+                {
+                    if (!ZoneLayout.IsWall(x, y)) { x++; continue; }
+                    int start = x;
+                    while (x < w && ZoneLayout.IsWall(x, y)) x++;
+                    int len = x - start;
+                    var a = ZoneLayout.CellCenter(start, y);
+                    var wallCenter = a + new Vector3((len - 1) * cs / 2f, ZoneLayout.WallHeight / 2f, 0f);
+                    Procedural.Box("Pared", root, wallCenter, new Vector3(len * cs, ZoneLayout.WallHeight, cs), WallColor);
+                }
+            }
+
+            // Puertas
+            var doors = ZoneLayout.Doors;
+            for (int i = 0; i < 3; i++)
+            {
+                var c = ZoneLayout.CellCenter(doors[i]);
+                var d = Procedural.Box("Puerta" + (char)('A' + i), root, c + Vector3.up * 1.8f, new Vector3(cs * 0.98f, 3.6f, cs * 0.98f), new Color(0.55f, 0.32f, 0.12f));
+                m_Doors[i] = d.transform;
+                // Marco que se ve aunque la puerta esté abierta
+                Procedural.Box("Marco", root, c + new Vector3(0f, 3.85f, 0f), new Vector3(cs, 0.3f, cs), new Color(0.9f, 0.6f, 0.1f), false, 0.6f);
+            }
+
+            // Antena
+            var ant = ZoneLayout.CellCenter(ZoneLayout.Find('A'));
+            var antRoot = new GameObject("Antena").transform;
+            antRoot.SetParent(root, false);
+            antRoot.position = ant;
+            var baseBox = Procedural.Box("Base", antRoot, new Vector3(0f, 0.5f, 0f), new Vector3(1.6f, 1f, 1.6f), new Color(0.4f, 0.4f, 0.45f));
+            Interactable.Add(baseBox, InteractKind.Antenna);
+            Procedural.Box("Torre", antRoot, new Vector3(0f, 5.5f, 0f), new Vector3(0.3f, 9f, 0.3f), new Color(0.5f, 0.5f, 0.55f));
+            for (int i = 0; i < 3; i++)
+                Procedural.Box("Travesaño", antRoot, new Vector3(0f, 4f + i * 2.5f, 0f), new Vector3(2f - i * 0.5f, 0.12f, 0.12f), new Color(0.5f, 0.5f, 0.55f), false);
+            var tip = Procedural.Prim(PrimitiveType.Sphere, "Punta", antRoot, new Vector3(0f, 10.1f, 0f), Vector3.one * 0.35f, Color.red, false, 2f);
+            m_AntennaLight = tip.AddComponent<Light>();
+            m_AntennaLight.type = LightType.Point;
+            m_AntennaLight.color = Color.red;
+            m_AntennaLight.range = 10f;
+            m_AntennaLight.intensity = 1.5f;
+            for (int i = 0; i < 6; i++)
+            {
+                var part = Procedural.Box("Parte", antRoot, new Vector3(-0.5f + (i % 3) * 0.5f, 1.2f, -0.3f + (i / 3) * 0.6f), Vector3.one * 0.35f, new Color(1f, 0.8f, 0.1f), false, 1.5f);
+                part.SetActive(false);
+                m_AntennaParts.Add(part);
+            }
+
+            // Piezas (una vista por pieza posible)
+            for (int i = 0; i < 6; i++)
+            {
+                var p = Procedural.Box("Pieza" + i, root, Vector3.zero, Vector3.one * 0.45f, new Color(1f, 0.8f, 0.1f), true, 1.2f);
+                var col = p.GetComponent<BoxCollider>();
+                col.isTrigger = true;
+                col.size = Vector3.one * 2.5f;
+                var l = new GameObject("Brillo").AddComponent<Light>();
+                l.transform.SetParent(p.transform, false);
+                l.type = LightType.Point;
+                l.color = new Color(1f, 0.8f, 0.2f);
+                l.range = 3f;
+                l.intensity = 0.8f;
+                Interactable.Add(p, InteractKind.Piece, i);
+                p.SetActive(false);
+                m_PieceViews.Add(p);
+            }
+
+            // Reflectores
+            foreach (var cell in ZoneLayout.FindAll('L'))
+            {
+                var c = ZoneLayout.CellCenter(cell);
+                Procedural.Box("Poste", root, c + Vector3.up * 3f, new Vector3(0.2f, 6f, 0.2f), Color.gray);
+                var head = Procedural.Box("Reflector", root, c + Vector3.up * 6.1f, new Vector3(0.8f, 0.4f, 0.8f), Color.white, false);
+                m_FloodHeads.Add(head.GetComponent<Renderer>());
+                var l = new GameObject("Luz").AddComponent<Light>();
+                l.transform.SetParent(head.transform, false);
+                l.transform.localPosition = Vector3.down * 0.6f;
+                l.type = LightType.Point;
+                l.range = 24f;
+                l.intensity = 2.5f;
+                l.color = new Color(0.85f, 0.9f, 1f);
+                l.enabled = false;
+                m_Floodlights.Add(l);
+            }
+
+            // Sirenas
+            var sirens = ZoneLayout.Sirens;
+            for (int i = 0; i < 2; i++)
+            {
+                var c = ZoneLayout.CellCenter(sirens[i]);
+                Procedural.Box("PosteSirena", root, c + Vector3.up * 2.5f, new Vector3(0.25f, 5f, 0.25f), Color.gray);
+                var horn = Procedural.Prim(PrimitiveType.Cylinder, "Sirena", root, c + Vector3.up * 5.2f, new Vector3(0.7f, 0.3f, 0.7f), new Color(0.6f, 0.1f, 0.1f), false);
+                var l = new GameObject("LuzSirena").AddComponent<Light>();
+                l.transform.SetParent(horn.transform, false);
+                l.type = LightType.Spot;
+                l.spotAngle = 70f;
+                l.range = 25f;
+                l.intensity = 4f;
+                l.color = Color.red;
+                l.transform.localRotation = Quaternion.Euler(30f, 0f, 0f);
+                l.enabled = false;
+                m_SirenLights[i] = l;
+                m_SirenAudio[i] = Procedural.Source(horn, Procedural.Siren(), true, 1f, 90f, 1f);
+            }
+
+            // Cámaras de seguridad
+            var cams = ZoneLayout.Cameras;
+            var center = ZoneLayout.CellCenter(ZoneLayout.Width / 2, ZoneLayout.Height / 2);
+            for (int i = 0; i < cams.Length; i++)
+            {
+                var c = ZoneLayout.CellCenter(cams[i]);
+                Procedural.Box("PosteCamara", root, c + Vector3.up * 2f, new Vector3(0.15f, 4f, 0.15f), Color.gray);
+                var body = Procedural.Box("Camara" + (i + 1), root, c + Vector3.up * 4.1f, new Vector3(0.3f, 0.3f, 0.6f), new Color(0.15f, 0.15f, 0.15f), false);
+                var look = center - c;
+                look.y = 0f;
+                // Cada cámara mira hacia el centro de la zona; cambiá esto para apuntarlas a mano.
+                body.transform.rotation = Quaternion.LookRotation(look.normalized + Vector3.down * 0.35f);
+                Procedural.Prim(PrimitiveType.Sphere, "Led", body.transform, new Vector3(0f, 0.2f, 0.3f), Vector3.one * 0.2f, Color.red, false, 3f);
+                SecurityCameras.CreateCamera(i, body.transform);
+            }
+        }
+
+        void BuildBunker()
+        {
+            var root = new GameObject("Bunker").transform;
+            root.position = ZoneLayout.BunkerOrigin;
+            var concrete = new Color(0.42f, 0.42f, 0.4f);
+            Procedural.Box("Piso", root, new Vector3(0f, -0.1f, 0f), new Vector3(14f, 0.2f, 10f), new Color(0.25f, 0.25f, 0.24f));
+            Procedural.Box("Techo", root, new Vector3(0f, 3.3f, 0f), new Vector3(14f, 0.2f, 10f), concrete);
+            Procedural.Box("ParedN", root, new Vector3(0f, 1.6f, 5.1f), new Vector3(14f, 3.2f, 0.2f), concrete);
+            Procedural.Box("ParedS", root, new Vector3(0f, 1.6f, -5.1f), new Vector3(14f, 3.2f, 0.2f), concrete);
+            Procedural.Box("ParedE", root, new Vector3(7.1f, 1.6f, 0f), new Vector3(0.2f, 3.2f, 10f), concrete);
+            Procedural.Box("ParedO", root, new Vector3(-7.1f, 1.6f, 0f), new Vector3(0.2f, 3.2f, 10f), concrete);
+            // Puerta de salida (decorativa: los de campo "salen" al empezar la noche)
+            Procedural.Box("Escotilla", root, new Vector3(0f, 1.1f, -4.95f), new Vector3(1.6f, 2.2f, 0.15f), new Color(0.3f, 0.35f, 0.3f), false);
+
+            // Consola
+            var desk = Procedural.Box("Consola", root, new Vector3(0f, 0.5f, 4.2f), new Vector3(3.4f, 1f, 1.2f), new Color(0.2f, 0.22f, 0.25f));
+            Interactable.Add(desk, InteractKind.Console);
+            var monitor = Procedural.Box("Monitor", root, new Vector3(0f, 1.7f, 4.6f), new Vector3(2.4f, 1.35f, 0.08f), Color.black, false);
+            var mr = monitor.GetComponent<Renderer>();
+            mr.material = Procedural.UniqueMat(Color.white, 0f);
+            mr.material.mainTexture = SecurityCameras.FeedTexture;
+            mr.material.EnableKeyword("_EMISSION");
+            mr.material.SetTexture("_EmissionMap", SecurityCameras.FeedTexture);
+            mr.material.SetColor("_EmissionColor", Color.white * 0.8f);
+            var radioLamp = Procedural.Prim(PrimitiveType.Sphere, "LuzRadio", root, new Vector3(1.4f, 1.1f, 4.0f), Vector3.one * 0.18f, Color.red, false, 0.2f);
+            m_RadioLamp = radioLamp.GetComponent<Renderer>();
+            var powerLamp = Procedural.Prim(PrimitiveType.Sphere, "LuzEnergia", root, new Vector3(-1.4f, 1.1f, 4.0f), Vector3.one * 0.18f, Color.green, false, 1f);
+            m_PowerLamp = powerLamp.GetComponent<Renderer>();
+            Label(root, "CONSOLA", new Vector3(0f, 2.6f, 4.9f), 0.25f);
+
+            // Generador
+            var gen = Procedural.Prim(PrimitiveType.Cylinder, "Generador", root, new Vector3(5.6f, 0.7f, 0f), new Vector3(1.3f, 0.7f, 1.3f), new Color(0.35f, 0.45f, 0.3f));
+            Interactable.Add(gen, InteractKind.Generator);
+            m_Crank = Procedural.Box("Manivela", root, new Vector3(4.8f, 1.2f, 0f), new Vector3(0.1f, 0.8f, 0.1f), Color.gray, false).transform;
+            m_GeneratorHum = Procedural.Source(gen, Procedural.Hum(), true, 1f, 12f, 0.6f);
+            Label(root, "GENERADOR", new Vector3(5.6f, 2.1f, 0f), 0.2f, Quaternion.Euler(0f, 90f, 0f));
+
+            // Caja de fusibles
+            Procedural.Box("CajaFusibles", root, new Vector3(-6.85f, 1.5f, 0f), new Vector3(0.2f, 1.4f, 2.8f), new Color(0.3f, 0.3f, 0.32f));
+            var fuses = GameState.AllFuses;
+            for (int i = 0; i < fuses.Length; i++)
+            {
+                float z = -1.1f + i * 0.55f;
+                var sw = Procedural.Box("Fusible" + fuses[i], root, new Vector3(-6.7f, 1.5f, z), new Vector3(0.15f, 0.35f, 0.3f), Color.green, true, 1f);
+                Interactable.Add(sw, InteractKind.Fuse, (int)fuses[i]);
+                m_FuseSwitches[(int)fuses[i]] = sw.GetComponent<Renderer>();
+                Label(root, GameState.FuseName(fuses[i]).Substring(0, 3), new Vector3(-6.6f, 1.85f, z), 0.12f, Quaternion.Euler(0f, -90f, 0f));
+            }
+            Label(root, "FUSIBLES", new Vector3(-6.6f, 2.4f, 0f), 0.2f, Quaternion.Euler(0f, -90f, 0f));
+
+            // Luces del búnker
+            m_BunkerLights = new Light[2];
+            for (int i = 0; i < 2; i++)
+            {
+                var l = new GameObject("LuzBunker" + i).AddComponent<Light>();
+                l.transform.SetParent(root, false);
+                l.transform.localPosition = new Vector3(i == 0 ? -3f : 3f, 3f, 0.5f);
+                l.type = LightType.Point;
+                l.range = 10f;
+                l.intensity = 1.3f;
+                l.color = new Color(1f, 0.85f, 0.6f);
+                m_BunkerLights[i] = l;
+            }
+        }
+
+        static void Label(Transform parent, string text, Vector3 localPos, float size, Quaternion? rot = null)
+        {
+            var go = new GameObject("Texto " + text);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = rot ?? Quaternion.identity;
+            var tm = go.AddComponent<TextMesh>();
+            tm.text = text;
+            tm.characterSize = size;
+            tm.fontSize = 48;
+            tm.anchor = TextAnchor.MiddleCenter;
+            tm.color = new Color(0.9f, 0.9f, 0.8f);
+            var font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            if (font != null)
+            {
+                tm.font = font;
+                go.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+            }
+        }
+
+        void SetupAtmosphere()
+        {
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.ExponentialSquared;
+            RenderSettings.fogColor = SenalConfig.Get.fogColor;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.skybox = null;
+            foreach (var l in FindObjectsByType<Light>(FindObjectsSortMode.None))
+                if (l.type == LightType.Directional) { m_Moon = l; break; }
+            if (m_Moon == null)
+            {
+                m_Moon = new GameObject("Luna").AddComponent<Light>();
+                m_Moon.type = LightType.Directional;
+            }
+            m_Moon.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+            m_Moon.intensity = 0.06f;
+            m_Moon.color = new Color(0.6f, 0.7f, 1f);
+            m_Moon.shadows = LightShadows.None;
+        }
+
+        // ================= reflejar el estado =================
+        void Update()
+        {
+            var gs = GameState.Instance;
+            var cfg = SenalConfig.Get;
+            var local = SenalPlayer.Local;
+            bool night = gs != null && gs.IsNight;
+
+            // Niebla y ambiente según el rol (cada computadora decide la suya).
+            bool seesClear = !night || local == null || local.IsOperatorRole || !local.Alive.Value;
+            RenderSettings.fogDensity = seesClear ? cfg.fogDensityOperator : cfg.fogDensityExplorer;
+            RenderSettings.ambientLight = seesClear ? new Color(0.1f, 0.1f, 0.11f) : new Color(0.02f, 0.02f, 0.025f);
+            if (m_MainCam == null) m_MainCam = Camera.main;
+            if (m_MainCam != null)
+            {
+                m_MainCam.clearFlags = CameraClearFlags.SolidColor;
+                m_MainCam.backgroundColor = cfg.fogColor;
+            }
+
+            // Puertas
+            for (int i = 0; i < 3; i++)
+            {
+                bool closed = gs != null && gs.IsDoorClosed(i);
+                var p = m_Doors[i].localPosition;
+                p.y = Mathf.MoveTowards(p.y, closed ? 1.8f : -1.85f, Time.deltaTime * 8f);
+                m_Doors[i].localPosition = p;
+            }
+
+            // Piezas
+            for (int i = 0; i < m_PieceViews.Count; i++)
+            {
+                bool show = night && gs.Pieces != null && i < gs.Pieces.Count && gs.Pieces[i].state == PieceState.OnGround;
+                if (m_PieceViews[i].activeSelf != show) m_PieceViews[i].SetActive(show);
+                if (show)
+                {
+                    m_PieceViews[i].transform.position = gs.Pieces[i].position + Vector3.up * (0.1f * Mathf.Sin(Time.time * 2f + i));
+                    m_PieceViews[i].transform.Rotate(0f, 40f * Time.deltaTime, 0f);
+                }
+            }
+            int delivered = gs != null ? gs.Delivered.Value : 0;
+            for (int i = 0; i < m_AntennaParts.Count; i++) m_AntennaParts[i].SetActive(night && i < delivered);
+            m_AntennaLight.enabled = Mathf.Repeat(Time.time, 1.5f) < 0.3f;
+
+            // Reflectores
+            bool lights = gs != null && gs.LightsOn.Value && gs.FuseOk(FuseFlags.Lights) && gs.HasPower;
+            foreach (var l in m_Floodlights) l.enabled = lights;
+
+            // Sirenas
+            for (int i = 0; i < 2; i++)
+            {
+                bool on = gs != null && gs.ActiveSiren.Value == i;
+                m_SirenLights[i].enabled = on;
+                if (on) m_SirenLights[i].transform.parent.Rotate(0f, 360f * Time.deltaTime, 0f, Space.World);
+                if (on && !m_SirenAudio[i].isPlaying) m_SirenAudio[i].Play();
+                if (!on && m_SirenAudio[i].isPlaying) m_SirenAudio[i].Stop();
+            }
+
+            // Generador
+            bool gen = gs != null && gs.GeneratorRunning.Value;
+            if (gen && !m_GeneratorHum.isPlaying) m_GeneratorHum.Play();
+            if (!gen && m_GeneratorHum.isPlaying) m_GeneratorHum.Stop();
+            if (gen) m_Crank.RotateAround(m_Crank.parent.TransformPoint(new Vector3(4.8f, 1.2f, 0f)), Vector3.right, 400f * Time.deltaTime);
+
+            // Fusibles
+            foreach (var kv in m_FuseSwitches)
+            {
+                bool ok = gs == null || gs.FuseOk((FuseFlags)kv.Key);
+                var col = ok ? Color.green : (Mathf.Repeat(Time.time, 0.6f) < 0.3f ? Color.red : new Color(0.3f, 0f, 0f));
+                if (kv.Value.sharedMaterial.color != col) Procedural.SetEmission(kv.Value, col, 1.2f);
+            }
+
+            // Luces del búnker: titilan con poca energía, rojas sin energía.
+            float power = gs != null && night ? gs.Power.Value : 100f;
+            foreach (var l in m_BunkerLights)
+            {
+                if (power <= 0.01f) { l.color = new Color(0.8f, 0.1f, 0.1f); l.intensity = 0.5f; }
+                else
+                {
+                    l.color = new Color(1f, 0.85f, 0.6f);
+                    l.intensity = power < 15f && Random.value < 0.08f ? 0.2f : 1.3f;
+                }
+            }
+            Procedural.SetEmission(m_PowerLamp, power > 15f ? Color.green : power > 0f ? Color.yellow : Color.red, 1.2f);
+
+            // Luz de radio en la consola: prendida cuando entra o sale una transmisión.
+            bool radioActive = VoiceNet.SendingRadio;
+            foreach (var p in SenalPlayer.All)
+            {
+                var pb = p.GetComponent<VoicePlayback>();
+                if (pb != null && pb.RadioActive) { radioActive = true; break; }
+            }
+            Procedural.SetEmission(m_RadioLamp, Color.red, radioActive ? 4f : 0.15f);
+        }
+
+        // ================= utilidades =================
+        public static void PlayOneShot3D(AudioClip clip, Vector3 pos, float volume)
+        {
+            var go = new GameObject("Sonido");
+            go.transform.position = pos;
+            var s = Procedural.Source(go, clip, false, 1f, 35f, volume);
+            s.Play();
+            Destroy(go, clip.length + 0.1f);
+        }
+    }
+}
