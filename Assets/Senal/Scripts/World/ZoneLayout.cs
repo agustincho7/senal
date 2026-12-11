@@ -19,6 +19,7 @@ namespace Senal
     ///   o  contenedor (obstáculo para esconderse: no se pasa, tapa la vista)
     ///   H  armario contra la pared (escondite: se entra con E, la criatura los revisa)
     ///   U  mesa o catre contra la pared (escondite bajo: se ve más, se oye más)
+    ///   K  máquina ruidosa (obstáculo; cuando anda tapa voces y pasos cerca)
     ///   V W X Y Z  rejilla de conducto: cada letra aparece dos veces y une esas dos rejillas.
     ///              Adentro se puede gatear (Q) hasta la otra punta y salir en otro cuarto.
     /// </summary>
@@ -28,14 +29,15 @@ namespace Senal
         public const float WallHeight = 4f;
 
         // Fila 0 = norte.
-        static readonly string[] Map =
+        // Noche 1 · "Pueblo en la niebla"
+        static readonly string[] Town =
         {
             "########################",
-            "#p...H#.....p#....#...p#",
+            "#p...H#..M..p#....#...p#",
             "#.##..#.###..#.##.#.##.#",
             "#.#.1....H#U..X#X....#U#",
             "#.#.###...#.p###.H#..#.#",
-            "#....U#...#...H#..#.p..#",
+            "#....U#...#...H#..#.p.M#",
             "###a#################c##",
             "#p.H#...o.R.........o.##",
             "#...#..####...####.....#",
@@ -55,6 +57,53 @@ namespace Senal
             "#p....L..#....S...o...p#",
             "########################",
         };
+
+        // Noche 2 · "Fábrica": naves con máquinas (K) que hacen ruido y tapan voces y pasos.
+        static readonly string[] Factory =
+        {
+            "########################",
+            "#p..U#.M...K....K..#..p#",
+            "#....a..............c..#",
+            "#H...#..K....K......#.H#",
+            "#V...#.....R........#.W#",
+            "######..#######..####.##",
+            "#p..H#..#.p..U#..#....V#",
+            "#....#..#.....#..#....U#",
+            "#U...b.........1.......#",
+            "#W...#..#H....#..#..L..#",
+            "#....#..###.###..#..p..#",
+            "######.........M.###.###",
+            "#p.......#####.......X.#",
+            "#H....K..#.Y.#..K....#.#",
+            "#........#...#.......#U#",
+            "#.L..A...#U..#.....M...#",
+            "#.......2.........3....#",
+            "##.###.####.####.###.###",
+            "#..#X..#.......#..Y#...#",
+            "#..#...#..K....#...#..H#",
+            "#.p#..U#...T...#..U#.p.#",
+            "#..#H..#.......#...#...#",
+            "#...........S..........#",
+            "########################",
+        };
+
+        static readonly string[][] Maps = { Town, Factory };
+        public static readonly string[] MapNames = { "Pueblo en la niebla", "Fábrica" };
+        static string[] Map = Town;
+        /// <summary>Mapa que se está usando (índice en Maps).</summary>
+        public static int Current { get; private set; }
+        public static int MapCount => Maps.Length;
+
+        /// <summary>Cambia de mapa. Todo lo que se calculaba del mapa anterior se vuelve a calcular.</summary>
+        public static void Use(int index)
+        {
+            index = Mathf.Clamp(index, 0, Maps.Length - 1);
+            if (index == Current && Map == Maps[index]) return;
+            Current = index;
+            Map = Maps[index];
+            s_MapScale = -1f;
+            s_Lockers = null;
+        }
 
         public static int Width => Map[0].Length;
 
@@ -238,7 +287,7 @@ namespace Senal
         public static bool Walkable(int x, int y, int doorsClosedMask)
         {
             char c = Cell(x, y);
-            if (c == '#' || c == 'o') return false;
+            if (c == '#' || c == 'o' || c == 'K') return false;
             int d = DoorIndex(c);
             if (d >= 0 && (doorsClosedMask & (1 << d)) != 0) return false;
             return true;

@@ -126,6 +126,9 @@ namespace Senal
         public float menaceDecayPerSecond = 3f;
         [Tooltip("Respiro: segundos que la criatura se aleja después de un pico de tensión.")]
         public float relaxMinSeconds = 25f;
+        [Tooltip("Intensidad mínima y máxima del Director adaptativo (1 = normal).")]
+        public float directorMinIntensity = 0.6f;
+        public float directorMaxIntensity = 1.5f;
         public float relaxMaxSeconds = 40f;
         [Tooltip("Durante el respiro se va al menos a esta distancia de todos.")]
         public float relaxMinDistance = 28f;
@@ -283,6 +286,20 @@ namespace Senal
         [Header("Dependencia del Operador (lo usa el host)")]
         [Tooltip("Si hay Operador, los de campo no pueden ganar sin él. Sin Operador (prueba en solitario) todo queda abierto.")]
         public bool fieldNeedsOperator = true;
+
+        [Header("Eventos de la noche")]
+        [Tooltip("Eventos al azar y máquinas (el banco los apaga en los escenarios para que sean repetibles).")]
+        public bool nightEventsEnabled = true;
+        [Tooltip("Segundos entre eventos al azar (algo que se cae lejos de todos).")]
+        public float eventMinSeconds = 70f;
+        public float eventMaxSeconds = 140f;
+        [Tooltip("Segundos que una máquina de la fábrica queda prendida o apagada.")]
+        public float machineMinSeconds = 35f;
+        public float machineMaxSeconds = 80f;
+        [Tooltip("Radio (m) alrededor de una máquina prendida en el que se tapan voces y pasos.")]
+        public float machineMaskRadius = 7f;
+        [Tooltip("Cuánto le llega a la criatura un ruido tapado por una máquina (0 a 1).")]
+        public float machineMaskFactor = 0.3f;
 
         [Header("Ataque al búnker")]
         [Tooltip("Si la criatura puede ir a atacar el búnker del Operador.")]

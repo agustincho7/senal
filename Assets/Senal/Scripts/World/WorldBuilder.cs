@@ -31,14 +31,35 @@ namespace Senal
         Light m_Moon;
         Camera m_MainCam;
 
-        static readonly Color WallColor = new Color(0.32f, 0.33f, 0.34f);
-        static readonly Color FloorColor = new Color(0.16f, 0.18f, 0.15f);
+        // Colores por mapa: pueblo (gris verdoso) y fábrica (ladrillo y cemento).
+        static readonly Color[] WallColors = { new Color(0.32f, 0.33f, 0.34f), new Color(0.36f, 0.24f, 0.2f) };
+        static readonly Color[] FloorColors = { new Color(0.16f, 0.18f, 0.15f), new Color(0.2f, 0.2f, 0.21f) };
+        static Color WallColor => WallColors[Mathf.Clamp(ZoneLayout.Current, 0, WallColors.Length - 1)];
+        static Color FloorColor => FloorColors[Mathf.Clamp(ZoneLayout.Current, 0, FloorColors.Length - 1)];
+
+        Transform m_ZoneRoot;
+        int m_BuiltMap = -1;
+        readonly List<(Renderer lamp, AudioSource hum, Transform fan)> m_Machines = new List<(Renderer, AudioSource, Transform)>();
+
+        /// <summary>Si cambió el mapa (otra noche de la campaña), desarma la zona y la vuelve a armar.</summary>
+        public void SyncMap()
+        {
+            var gs = GameState.Instance;
+            int want = gs != null && gs.IsSpawned ? gs.MapIndex.Value : ZoneLayout.Current;
+            ZoneLayout.Use(want);
+            if (want == m_BuiltMap) return;
+            if (m_ZoneRoot != null) { m_ZoneRoot.gameObject.SetActive(false); Destroy(m_ZoneRoot.gameObject); }
+            m_PieceViews.Clear(); m_Floodlights.Clear(); m_FloodHeads.Clear(); m_AntennaParts.Clear(); m_Machines.Clear();
+            m_HiddenDoor = -1;
+            BuildZone();
+            Debug.Log($"[Señal] Zona armada: {ZoneLayout.MapNames[ZoneLayout.Current]}");
+        }
 
         void Awake()
         {
             Instance = this;
             gameObject.AddComponent<DroneView>();
-            BuildZone();
+            SyncMap();
             BuildBunker();
             SetupAtmosphere();
         }
@@ -47,6 +68,8 @@ namespace Senal
         void BuildZone()
         {
             var root = new GameObject("Zona").transform;
+            m_ZoneRoot = root;
+            m_BuiltMap = ZoneLayout.Current;
             float cs = ZoneLayout.CellSize;
             int w = ZoneLayout.Width, h = ZoneLayout.Height;
             var size = new Vector3(w * cs, 0.2f, h * cs);
@@ -79,6 +102,23 @@ namespace Senal
                 box.transform.rotation = Quaternion.Euler(0f, (ci * 37) % 9 - 4f, 0f);
                 ci++;
             }
+
+            // Máquinas de la fábrica: bloque, luz que avisa si anda y zumbido fuerte.
+            foreach (var cell in ZoneLayout.FindAll('K'))
+            {
+                var c = ZoneLayout.CellCenter(cell);
+                Procedural.Box("Maquina", root, c + Vector3.up * 1.3f, new Vector3(cs * 0.9f, 2.6f, cs * 0.9f), new Color(0.3f, 0.32f, 0.28f));
+                Procedural.Box("Tolva", root, c + new Vector3(0f, 3f, 0f), new Vector3(1.4f, 0.8f, 1.4f), new Color(0.25f, 0.25f, 0.22f), false);
+                var fan = Procedural.Box("Volante", root, c + new Vector3(cs * 0.47f, 1.6f, 0f), new Vector3(0.1f, 1.4f, 0.25f), new Color(0.5f, 0.45f, 0.2f), false).transform;
+                var lamp = Procedural.Prim(PrimitiveType.Sphere, "Luz", root, c + new Vector3(0f, 3.5f, 0f), Vector3.one * 0.3f, Color.red, false, 0.2f).GetComponent<Renderer>();
+                var hum = Procedural.Source(fan.gameObject, Procedural.MachineClip, true, 1f, 22f, 0.9f);
+                m_Machines.Add((lamp, hum, fan));
+            }
+
+            // Escotilla en el punto de salida: por acá se vuelve al búnker si la consola quedó vacía.
+            var sc = ZoneLayout.CellCenter(ZoneLayout.Find('S'));
+            var zh = Procedural.Box("EscotillaZona", root, new Vector3(sc.x, 0.03f, sc.z), new Vector3(1.4f, 0.06f, 1.4f), new Color(0.25f, 0.3f, 0.2f));
+            Interactable.Add(zh, InteractKind.Hatch, 2);
 
             // Armarios: escondites contra la pared, con puerta de rejilla.
             m_LockerDoors.Clear();
@@ -286,10 +326,6 @@ namespace Senal
                 Label(root, i == 0 ? "COMPUERTA IZQ. (Z)" : "COMPUERTA DER. (C)", new Vector3(hl.x, 2.55f, -4.7f), 0.14f, Quaternion.Euler(0f, 180f, 0f));
             }
 
-            // Escotilla en el punto de salida de la zona: por acá se vuelve al búnker si la consola quedó vacía.
-            var sc = ZoneLayout.CellCenter(ZoneLayout.Find('S'));
-            var zh = Procedural.Box("EscotillaZona", null, new Vector3(sc.x, 0.03f, sc.z), new Vector3(1.4f, 0.06f, 1.4f), new Color(0.25f, 0.3f, 0.2f));
-            Interactable.Add(zh, InteractKind.Hatch, 2);
 
             // Consola
             var desk = Procedural.Box("Consola", root, new Vector3(0f, 0.5f, 4.2f), new Vector3(3.4f, 1f, 1.2f), new Color(0.2f, 0.22f, 0.25f));
@@ -388,8 +424,9 @@ namespace Senal
         // ================= reflejar el estado =================
         void Update()
         {
-            UpdateLockerDoors();
             var gs = GameState.Instance;
+            if (gs != null && gs.IsSpawned && gs.MapIndex.Value != m_BuiltMap) SyncMap();
+            UpdateLockerDoors();
             var cfg = SenalConfig.Get;
             var local = SenalPlayer.Local;
             bool night = gs != null && gs.IsNight;
@@ -449,6 +486,18 @@ namespace Senal
                 if (on) m_SirenLights[i].transform.parent.Rotate(0f, 360f * Time.deltaTime, 0f, Space.World);
                 if (on && !m_SirenAudio[i].isPlaying) m_SirenAudio[i].Play();
                 if (!on && m_SirenAudio[i].isPlaying) m_SirenAudio[i].Stop();
+            }
+
+            // Máquinas
+            int mon = gs != null && night ? gs.MachinesOn.Value : 0;
+            for (int i = 0; i < m_Machines.Count; i++)
+            {
+                bool on = (mon & (1 << i)) != 0;
+                var m = m_Machines[i];
+                if (on && !m.hum.isPlaying) m.hum.Play();
+                if (!on && m.hum.isPlaying) m.hum.Stop();
+                if (on) m.fan.Rotate(Vector3.right, 500f * Time.deltaTime, Space.Self);
+                Procedural.SetEmission(m.lamp, on ? new Color(1f, 0.6f, 0.1f) : new Color(0.3f, 0f, 0f), on ? 3f : 0.2f);
             }
 
             // Generador

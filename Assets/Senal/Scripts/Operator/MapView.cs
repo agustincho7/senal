@@ -28,6 +28,13 @@ namespace Senal
                     var r = new Rect(origin.x + x * px, origin.y + y * px, px, px);
                     if (c == '#') Ui.Fill(r, new Color(0.3f, 0.36f, 0.3f));
                     else if (c == 'o') Ui.Fill(r, new Color(0.22f, 0.2f, 0.12f));
+                    else if (c == 'K')
+                    {
+                        var gsm = GameState.Instance;
+                        int mi = ZoneLayout.FindAll('K').IndexOf(new Vector2Int(x, y));
+                        bool on = gsm != null && mi >= 0 && (gsm.MachinesOn.Value & (1 << mi)) != 0;
+                        Ui.Fill(r, on ? new Color(0.55f, 0.35f, 0.08f) : new Color(0.25f, 0.22f, 0.15f));
+                    }
                     else if (ZoneLayout.HideChars.IndexOf(c) >= 0)
                     {
                         // Escondites: armario (cuadrado), mesa (franja), conducto (rejilla chica).

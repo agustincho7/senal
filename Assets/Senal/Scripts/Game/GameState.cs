@@ -62,6 +62,16 @@ namespace Senal
         public NetworkList<PieceState> Pieces;
         /// <summary>Si los de campo dependen del Operador esta noche (hay Operador y está activado en la config).</summary>
         public NetworkVariable<bool> NeedsOperator = new NetworkVariable<bool>(false);
+        // ---- campaña ----
+        /// <summary>Noche de la campaña que se juega ahora o la próxima (0 = la primera).</summary>
+        public NetworkVariable<int> CampaignNight = new NetworkVariable<int>(0);
+        /// <summary>Mapa armado (lo siguen todas las computadoras; cambia en el lobby, nunca en plena noche).</summary>
+        public NetworkVariable<int> MapIndex = new NetworkVariable<int>(0);
+        /// <summary>Cómo terminó la última noche: -1 nada, -2 perdieron, 100 campaña completa, si no la noche ganada.</summary>
+        public NetworkVariable<int> Outcome = new NetworkVariable<int>(-1);
+        /// <summary>Máquinas ruidosas prendidas (bit por máquina, en el orden de ZoneLayout.FindAll('K')).</summary>
+        public NetworkVariable<int> MachinesOn = new NetworkVariable<int>(0);
+        public Campaign.NightDef Night => Campaign.Get(CampaignNight.Value);
         /// <summary>Compuerta del búnker cerrada: -1 ninguna, 0 izquierda, 1 derecha. Cerrada corta radio y cámaras.</summary>
         public NetworkVariable<int> HatchClosed = new NetworkVariable<int>(-1);
         /// <summary>Modo silencio del búnker: todo apagado (luces, radio, cámaras).</summary>
@@ -865,6 +875,17 @@ namespace Senal
             if (!IsServer || CurrentPhase.Value != Phase.Lobby) return;
             var cfg = Cfg;
             m_Rng = SenalRandom.Make();
+            var night = Night;
+            UseMap(night.Map);
+            Outcome.Value = -1;
+            m_Machines = ZoneLayout.FindAll('K');
+            int machines = 0;
+            if (night.Machines) for (int i = 0; i < m_Machines.Count; i++) if (m_Rng.NextDouble() < 0.5) machines |= 1 << i;
+            MachinesOn.Value = machines;
+            m_MachineTimers.Clear();
+            for (int i = 0; i < m_Machines.Count; i++) m_MachineTimers.Add(R(cfg.machineMinSeconds, cfg.machineMaxSeconds));
+            m_EventTimer = R(cfg.eventMinSeconds, cfg.eventMaxSeconds);
+            m_NextTip = 0;
             Power.Value = cfg.startPower;
             BlownFuses.Value = 0;
             LightsOn.Value = false;
@@ -895,7 +916,7 @@ namespace Senal
             var gated = all.FindAll(c => !open.Contains(c));
             var free = all.FindAll(c => open.Contains(c));
             Pieces.Clear();
-            int count = Mathf.Min(cfg.pieceCount, all.Count);
+            int count = Mathf.Min(night.Pieces, all.Count);
             PiecesTotal.Value = count;
             int behind = needsOp ? Mathf.Min(cfg.minPiecesBehindDoors, gated.Count, count) : 0;
             for (int i = 0; i < count; i++)
@@ -927,16 +948,23 @@ namespace Senal
             var net = SenalNet.Instance;
             if (net != null && net.creaturePrefab != null)
             {
-                var pos = ZoneLayout.CellCenter(ZoneLayout.Find('M'));
+                // Entra por un lugar distinto cada vez.
+                // (nunca pegada a la salida, donde arrancan los de campo).
+                var exit = ZoneLayout.Find('S');
+                var entries = ZoneLayout.FindAll('M');
+                var far = entries.FindAll(c => Vector2Int.Distance(c, exit) >= ZoneLayout.ScaledCells(10));
+                if (far.Count == 0) far = entries;
+                var pos = ZoneLayout.CellCenter(far[m_Rng.Next(far.Count)]);
                 var go = Instantiate(net.creaturePrefab, pos, Quaternion.identity);
                 m_Creature = go.GetComponent<NetworkObject>();
                 m_Creature.Spawn(true);
             }
 
             CurrentPhase.Value = Phase.Night;
+            Announce(night.Intro, false);
             Announce(needsOp
-                ? "Empieza la noche. Las piezas no se ven hasta que el Operador las marca. Las puertas las abre él."
-                : "Empieza la noche. Encuentren las piezas y conéctenlas a la antena.", false);
+                ? "Las piezas no se ven hasta que el Operador las marca. Las puertas las abre él."
+                : "Encuentren las piezas y conéctenlas a la antena.", false);
             foreach (var h in HookRegistry.ServerHooks) h.OnNightStarted();
         }
 
@@ -953,7 +981,101 @@ namespace Senal
             ActiveSiren.Value = -1;
             if (m_Creature != null && m_Creature.IsSpawned) m_Creature.Despawn(true);
             m_Creature = null;
+            MachinesOn.Value = 0;
+            if (won)
+            {
+                int done = CampaignNight.Value;
+                if (done + 1 < Campaign.Count) { CampaignNight.Value = done + 1; Outcome.Value = done; }
+                else { CampaignNight.Value = 0; Outcome.Value = 100; CreatureDirector.ResetCampaign(); }
+            }
+            else
+            {
+                CampaignNight.Value = 0;
+                Outcome.Value = -2;
+                CreatureDirector.ResetCampaign();
+            }
+            CreatureLog.Event($"CAMPAÑA {(won ? "ganaron" : "perdieron")}: la próxima es la noche {CampaignNight.Value + 1} ({Night.Name})");
             foreach (var h in HookRegistry.ServerHooks) h.OnNightEnded(won);
+        }
+
+        /// <summary>(Banco de pruebas) Gana la noche en el acto.</summary>
+        public void BenchWinNight() { if (IsNight) EndNight(true, "GANARON (banco)"); }
+
+        /// <summary>(Banco de pruebas) Empieza la campaña de cero en la noche dada.</summary>
+        public void BenchResetCampaign(int night)
+        {
+            CreatureDirector.ResetCampaign();
+            CampaignNight.Value = Mathf.Clamp(night, 0, Campaign.Count - 1);
+            Outcome.Value = -1;
+            UseMap(Night.Map);
+        }
+
+        void UseMap(int map)
+        {
+            ZoneLayout.Use(map);
+            MapIndex.Value = map;
+            WorldBuilder.Instance?.SyncMap();
+        }
+
+        // ---- eventos de la noche: azar para que nunca sean 10 minutos iguales ----
+        List<Vector2Int> m_Machines = new List<Vector2Int>();
+        readonly List<float> m_MachineTimers = new List<float>();
+        float m_EventTimer;
+        int m_NextTip;
+        float R(float a, float b) => a + (float)m_Rng.NextDouble() * (b - a);
+
+        /// <summary>(Host) Cuánto le llega a la criatura un ruido en ese lugar (1 = todo; menos si hay una máquina andando cerca).</summary>
+        public float MachineMask(Vector3 pos)
+        {
+            int on = MachinesOn.Value;
+            if (on == 0) return 1f;
+            for (int i = 0; i < m_Machines.Count; i++)
+                if ((on & (1 << i)) != 0 && Vector3.Distance(Flat(pos), Flat(ZoneLayout.CellCenter(m_Machines[i]))) < Cfg.machineMaskRadius)
+                    return Cfg.machineMaskFactor;
+            return 1f;
+        }
+
+        void UpdateNightEvents(float dt)
+        {
+            var cfg = Cfg;
+            var night = Night;
+            // Consejos de la radio (en la noche 1 son el tutorial).
+            if (night.Tips != null && m_NextTip < night.Tips.Length && NightTime.Value >= night.Tips[m_NextTip].at)
+                Announce(night.Tips[m_NextTip++].text, false);
+
+            // Máquinas: se prenden y apagan solas. Al arrancar dan un golpe que se oye lejos.
+            if (night.Machines && cfg.nightEventsEnabled)
+                for (int i = 0; i < m_Machines.Count && i < m_MachineTimers.Count; i++)
+                {
+                    m_MachineTimers[i] -= dt;
+                    if (m_MachineTimers[i] > 0f) continue;
+                    m_MachineTimers[i] = R(cfg.machineMinSeconds, cfg.machineMaxSeconds);
+                    MachinesOn.Value ^= 1 << i;
+                    if ((MachinesOn.Value & (1 << i)) != 0)
+                    {
+                        var mp = ZoneLayout.CellCenter(m_Machines[i]);
+                        NoiseSystem.Emit(mp, 0.6f, NoiseKind.Bang);
+                        PlayBangRpc(mp + Vector3.up, 0.7f);
+                    }
+                }
+
+            if (!cfg.nightEventsEnabled) return;
+            // Algo se cae lejos de todos: la criatura va a ver (y los de campo se asustan).
+            float inten = CreatureDirector.Current != null ? CreatureDirector.Current.Intensity : 1f;
+            m_EventTimer -= dt * inten;
+            if (m_EventTimer <= 0f)
+            {
+                m_EventTimer = R(cfg.eventMinSeconds, cfg.eventMaxSeconds);
+                var spot = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(new Vector2Int(ZoneLayout.Width / 2, ZoneLayout.Height / 2), ZoneLayout.Width / 2, m_Rng));
+                bool nearSomeone = false;
+                foreach (var p in SenalPlayer.All) if (p.Alive.Value && !p.IsOperatorRole && Vector3.Distance(Flat(p.transform.position), Flat(spot)) < 12f) nearSomeone = true;
+                if (!nearSomeone)
+                {
+                    NoiseSystem.Emit(spot, 0.75f, NoiseKind.Bang);
+                    PlaySlamRpc(spot + Vector3.up * 2f);
+                    CreatureLog.Event($"EVENTO algo se cayó en {ZoneLayout.WorldToCell(spot)}");
+                }
+            }
         }
 
         public void ReturnToLobby()
@@ -964,6 +1086,7 @@ namespace Senal
             ClearPending();
             Pieces.Clear();
             DoorsClosed.Value = 0;
+            UseMap(Night.Map); // en el lobby se arma el lugar de la próxima noche
             int i = 0;
             foreach (var pl in SenalPlayer.All)
             {
@@ -980,6 +1103,7 @@ namespace Senal
             if (player.BenchImmortal) { CreatureLog.Event($"(inmortal) {player.DisplayName} habría muerto: {cause}"); return; }
             bool wasOperator = player.IsOperatorRole;
             player.Alive.Value = false;
+            CreatureDirector.Current?.RecordDeath();
             CreatureLog.Event($"MUERTE {player.DisplayName} {cause}");
             if (wasOperator)
             {
@@ -1118,6 +1242,7 @@ namespace Senal
 
             UpdateDrone(cfg, dt);
             UpdateCrawling();
+            UpdateNightEvents(dt);
             OperatorNoise *= Mathf.Exp(-dt / 60f);
 
             // Antena esperando código: se cancela si el que espera se aleja, muere o se acaba el tiempo.

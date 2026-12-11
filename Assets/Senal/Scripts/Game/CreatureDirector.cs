@@ -41,6 +41,94 @@ namespace Senal
 
         public bool Knows(Skill s) => Cfg.learningEnabled && Learned.Contains(s);
 
+        // ---- campaña: la misma criatura (y lo que aprendió) sigue de una noche a la otra ----
+        /// <summary>(Host) El Director de la campaña en curso. Se borra cuando pierden.</summary>
+        public static CreatureDirector Current { get; private set; }
+        int m_Night = -1, m_Map = -1;
+        public int NightsPlayed { get; private set; }
+
+        /// <summary>Devuelve el Director de la campaña (o uno nuevo) preparado para esta noche.</summary>
+        public static CreatureDirector ForNight(System.Random rng, int night)
+        {
+            if (Current == null) Current = new CreatureDirector(rng);
+            else Current.Resume(rng);
+            Current.BeginNight(night);
+            return Current;
+        }
+
+        /// <summary>Perdieron (o se empieza de cero): la criatura se olvida de todo.</summary>
+        public static void ResetCampaign()
+        {
+            Current?.Dispose();
+            Current = null;
+        }
+
+        void Resume(System.Random rng)
+        {
+            m_Rng = rng;
+            SenalEvents.Noise -= OnNoise;
+            SenalEvents.Noise += OnNoise;
+        }
+
+        void BeginNight(int night)
+        {
+            m_Night = night;
+            NightsPlayed++;
+            // Lo que depende del mapa (qué armario, por dónde escapan) no sirve en otro lugar.
+            if (m_Map != ZoneLayout.Current)
+            {
+                if (m_Map >= 0) { LockerUses.Clear(); EscapeSpots.Clear(); }
+                m_Map = ZoneLayout.Current;
+            }
+            Reset();
+            Intensity = 1f;
+            m_NextIntensity = 0f;
+            m_Deaths.Clear();
+            // Lo que ya tenía visto de antes y recién ahora puede usar, lo aprende al toque.
+            if (Hides >= Cfg.learnHidesForLockerSearch) Learn(Skill.LockerSearch);
+            if (Hides >= Cfg.learnHidesForWaitOutside) Learn(Skill.WaitOutside);
+            if (Decoys >= Cfg.learnDecoysToIgnore) Learn(Skill.IgnoreDecoys);
+            if (Escapes >= Cfg.learnEscapesForPatrol && EscapeSpots.Count > 0) Learn(Skill.PatrolEscapes);
+            if (DarkEscapes >= Cfg.learnDarkEscapes) Learn(Skill.DarkSight);
+            CreatureLog.Event($"DIRECTOR noche {night + 1} de la campaña · ya sabe: {(Learned.Count > 0 ? string.Join(", ", LearnLog) : "nada")}");
+        }
+
+        // ---- dificultad que se adapta al grupo ----
+        /// <summary>
+        /// 1 = normal. Sube si el grupo va más rápido de lo esperado (piezas entregadas contra el tiempo)
+        /// y baja si viene sufriendo (muertes recientes, poca gente viva). Cambia cada cuánto da pistas,
+        /// cuánto duran los respiros y qué tan seguido ataca el búnker. Pasada la hora ideal, aprieta.
+        /// </summary>
+        public float Intensity { get; private set; } = 1f;
+        float m_NextIntensity;
+        readonly List<float> m_Deaths = new List<float>();
+        public void RecordDeath() => m_Deaths.Add(Time.time);
+
+        void UpdateIntensity()
+        {
+            if (Time.time < m_NextIntensity) return;
+            m_NextIntensity = Time.time + 5f;
+            var gs = GameState.Instance;
+            if (gs == null) return;
+            var night = Campaign.Get(gs.CampaignNight.Value);
+            float target = night.TargetMinutes * 60f;
+            float t = gs.NightTime.Value;
+            float expected = Mathf.Clamp01(t / target);
+            float actual = gs.PiecesTotal.Value > 0 ? gs.Delivered.Value / (float)gs.PiecesTotal.Value : 0f;
+            int field = 0, alive = 0;
+            foreach (var p in SenalPlayer.All) { if (p.IsOperatorRole) continue; field++; if (p.Alive.Value) alive++; }
+            float deadFrac = field > 0 ? 1f - alive / (float)field : 0f;
+            m_Deaths.RemoveAll(d => Time.time - d > 90f);
+            // Ir adelantado aprieta; ir lento no afloja (no es sufrir). Las muertes sí aflojan.
+            float goal = 1f + Mathf.Max(0f, actual - expected) * 1.5f - deadFrac * 0.6f - m_Deaths.Count * 0.25f;
+            if (t > target * 1.2f) goal += 0.4f; // se hace tarde: la criatura se pone nerviosa
+            goal = Mathf.Clamp(goal, Cfg.directorMinIntensity, Cfg.directorMaxIntensity);
+            float prev = Intensity;
+            Intensity = Mathf.MoveTowards(Intensity, goal, 0.05f);
+            if (Mathf.Abs(Intensity - prev) > 0.001f && Mathf.Abs(Mathf.Round(Intensity * 10f) - Mathf.Round(prev * 10f)) > 0f)
+                CreatureLog.Event($"DIRECTOR intensidad {Intensity:0.00} (piezas {actual:P0} vs esperado {expected:P0}, muertos {deadFrac:P0})");
+        }
+
         public int FavoriteLocker
         {
             get
@@ -93,7 +181,8 @@ namespace Senal
 
         void Learn(Skill s)
         {
-            if (!Learned.Add(s)) return;
+            if (Learned.Contains(s) || !Campaign.SkillUnlocked(s, m_Night)) return;
+            Learned.Add(s);
             string line = $"min {(GameState.Instance != null ? GameState.Instance.NightTime.Value : Time.time) / 60f:0.0}: aprendió que {SkillNames[(int)s]}";
             LearnLog.Add(line);
             Debug.Log("[Señal] Criatura " + line);
@@ -109,7 +198,7 @@ namespace Senal
         public float BoredFor => Time.time - m_LastPresence;
 
         readonly Dictionary<ulong, float> m_LastNoise = new Dictionary<ulong, float>();
-        readonly System.Random m_Rng;
+        System.Random m_Rng;
         float m_NextHint, m_LastPresence;
         ulong m_LastTarget = NoiseSystem.NoSource;
         int m_TargetStreak;
@@ -168,6 +257,7 @@ namespace Senal
             }
             if (anyNear) m_LastPresence = Time.time;
             if (grace || !cfg.directorEnabled) return;
+            UpdateIntensity();
 
             if (Phase == Mood.Relax)
             {
@@ -187,7 +277,7 @@ namespace Senal
             {
                 Phase = Mood.Relax;
                 RelaxCount++;
-                float secs = Mathf.Lerp(cfg.relaxMinSeconds, cfg.relaxMaxSeconds, (float)m_Rng.NextDouble());
+                float secs = Mathf.Lerp(cfg.relaxMinSeconds, cfg.relaxMaxSeconds, (float)m_Rng.NextDouble()) / Intensity;
                 PhaseEndsAt = Time.time + secs;
                 var far = FarPoint(cpos);
                 c.DirectorRetreat(far, secs);
@@ -208,7 +298,7 @@ namespace Senal
             if (Time.time < m_NextHint) return;
             // Aburrida (nadie cerca hace rato): corta la búsqueda que esté haciendo y la acerca.
             if (!c.WantsHint && !(bored && c.CurrentState.Value == CreatureAI.State.Search)) return;
-            m_NextHint = Time.time + cfg.hintIntervalSeconds * (bored ? 0.5f : 1f) * (0.75f + 0.5f * (float)m_Rng.NextDouble());
+            m_NextHint = Time.time + cfg.hintIntervalSeconds * (bored ? 0.5f : 1f) * (0.75f + 0.5f * (float)m_Rng.NextDouble()) / Intensity;
 
             var target = PickTarget();
             if (target == null) return;

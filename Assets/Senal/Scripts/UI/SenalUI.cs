@@ -193,7 +193,7 @@ namespace Senal
                     if (GUILayout.Button("+", GUILayout.Width(40), GUILayout.Height(28))) BotManager.Add();
                     GUILayout.EndHorizontal();
                     GUILayout.Label("Host: F4 cámara libre para mirar a la criatura y a los bots · F3 su cerebro", Ui.Tiny);
-                    if (GUILayout.Button("EMPEZAR LA NOCHE", GUILayout.Height(40))) { gs.StartNightRpc(); MenuOpen = false; }
+                    if (GUILayout.Button($"EMPEZAR LA NOCHE {gs.CampaignNight.Value + 1}: {gs.Night.Name.ToUpper()}", GUILayout.Height(40))) { gs.StartNightRpc(); MenuOpen = false; }
                 }
                 else GUILayout.Label("Esperando a que el host empiece la noche.", Ui.Label);
             }
@@ -254,6 +254,9 @@ namespace Senal
                 string op = "nadie";
                 foreach (var p in SenalPlayer.All) if (p.IsOperatorRole) op = p.DisplayName;
                 Ui.Shadowed(new Rect(16, 34, 700, 60), $"Estás en el búnker. Operador: <b>{op}</b>.  Apretá <b>Tab</b> para elegir rol{(SenalNet.Instance.IsHost ? " y empezar la noche" : "")}.", Ui.Label);
+                Ui.Shadowed(new Rect(16, 62, 700, 30), $"Próxima: <b>Noche {gs.CampaignNight.Value + 1} de {Campaign.Count} · {gs.Night.Name}</b>", Ui.Label);
+                // La última transmisión sigue en pantalla en el lobby hasta que empiece la noche.
+                DrawOutcome(gs, W, H, false);
             }
 
             // Aviso de interacción
@@ -287,13 +290,15 @@ namespace Senal
                     Ui.Shadowed(new Rect(W / 2 - 300, H - 140, 600, 30), "Llevás una pieza: buscá la antena.", Ui.Prompt);
                 if (local.Alive.Value && !local.IsOperatorRole)
                     Ui.Shadowed(new Rect(W - 420, H - 44, 410, 24), $"Q empujar · X apagar linterna ajena · T petardo ({local.Firecrackers.Value})", Ui.Tiny);
+                Ui.Shadowed(new Rect(W - 420, 10, 410, 24), $"Noche {gs.CampaignNight.Value + 1} · {gs.Night.Name} · {Mathf.FloorToInt(gs.NightTime.Value / 60f)}:{Mathf.FloorToInt(gs.NightTime.Value % 60f):00}", Ui.Tiny);
                 if (local.IsOperatorRole)
                     Ui.Shadowed(new Rect(16, 34, 700, 30), $"Energía {gs.Power.Value:0}%  ·  Antena {gs.Delivered.Value}/{gs.PiecesTotal.Value}  ·  E en la consola para ver cámaras y mapa", Ui.Label);
             }
             if (phase == Phase.Won || phase == Phase.Lost)
             {
-                Ui.Shadowed(new Rect(0, H / 2 - 120, W, 60), phase == Phase.Won ? "¡LA ANTENA TRANSMITE!" : "SE PERDIÓ LA SEÑAL", Ui.Big);
-                Ui.Shadowed(new Rect(0, H / 2 - 60, W, 30), SenalNet.Instance.IsHost ? "Tab: menú para volver al búnker" : "Esperando al host...", Ui.Center);
+                Ui.Shadowed(new Rect(0, H / 2 - 160, W, 60), phase == Phase.Won ? "¡LA ANTENA TRANSMITE!" : "SE PERDIÓ LA SEÑAL", Ui.Big);
+                Ui.Shadowed(new Rect(0, H / 2 - 100, W, 30), SenalNet.Instance.IsHost ? "Tab: menú para volver al búnker" : "Esperando al host...", Ui.Center);
+                DrawOutcome(gs, W, H, true);
             }
 
             // Micrófono y radio
@@ -335,6 +340,20 @@ namespace Senal
         }
 
         // ================= adentro del armario =================
+        /// <summary>Transmisión entre noches: un pedazo de la historia si ganaron, o el reinicio si perdieron.</summary>
+        static void DrawOutcome(GameState gs, float W, float H, bool big)
+        {
+            int o = gs.Outcome.Value;
+            if (o == -1) return;
+            string text = o == -2 ? Campaign.LostText : o == 100 ? Campaign.Ending : Campaign.Get(o).Story;
+            if (o >= 0 && o < 100) text += $"\n\nPróxima: Noche {gs.CampaignNight.Value + 1} · {gs.Night.Name}. La criatura se acuerda de ustedes.";
+            var r = big ? new Rect(W / 2 - 420, H / 2 - 50, 840, 200) : new Rect(16, H - 330, 640, 180);
+            Ui.Fill(r, new Color(0f, 0.04f, 0f, 0.75f));
+            var style = new GUIStyle(Ui.Label) { wordWrap = true, richText = true };
+            style.normal.textColor = new Color(0.6f, 1f, 0.6f);
+            GUI.Label(new Rect(r.x + 14, r.y + 10, r.width - 28, r.height - 20), text, style);
+        }
+
         static void DrawLockerView(SenalPlayer local, float W, float H)
         {
             var kind = ZoneLayout.LockerKind(local.HiddenIn.Value);

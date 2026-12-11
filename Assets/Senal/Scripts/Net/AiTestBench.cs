@@ -70,6 +70,7 @@ namespace Senal
             if (overrides.Length > 0) Line("Variante de configuración: " + overrides);
             Line(new string('=', 90));
             Gs.ClaimOperatorRpc(true);
+            Campaign.AllSkills = true; // los escenarios prueban cada conducta sin importar la noche
             yield return null;
 
             var wanted = new HashSet<string>(scenario.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0));
@@ -121,6 +122,7 @@ namespace Senal
             ("presion",  "Reparte la presión entre jugadores",          b => b.ScPressure()),
             ("escondite","Escondite sin ser visto: la criatura duda",   b => b.ScHideDoubt()),
             ("bunker",   "Ataque al búnker: se defiende y se releva",   b => b.ScBunker()),
+            ("campana",  "Campaña: recuerda entre noches, reinicia al perder", b => b.ScCampaign()),
         };
 
         /// <summary>-cfg "creatureWanderSpeed=2.2,hearingThreshold=0.05": cambia campos de SenalConfig para esta corrida.</summary>
@@ -166,11 +168,14 @@ namespace Senal
         }
 
         // ================= preparación =================
-        IEnumerator NewNight(int seed, int bots, float grace, bool needsOperator = false)
+        IEnumerator NewNight(int seed, int bots, float grace, bool needsOperator = false, int night = 0)
         {
             if (Gs.IsNight) Gs.BenchEndNight("FIN DEL ESCENARIO");
             yield return null;
             if (Gs.CurrentPhase.Value != Phase.Lobby) Gs.ReturnToLobby();
+            yield return null;
+            Gs.BenchResetCampaign(night);
+            Cfg.nightEventsEnabled = false; // escenarios repetibles; las partidas libres los vuelven a prender
             yield return null;
             Gs.ClaimOperatorRpc(true); // si el Operador murió en un escenario anterior, lo retoma el host
             yield return null;
@@ -579,12 +584,49 @@ namespace Senal
             Cfg.raidCalmChancePerSecond = calm; Cfg.raidOperatorNoiseThreshold = noise;
         }
 
+        IEnumerator ScCampaign()
+        {
+            Campaign.AllSkills = false;
+            yield return NewNight(m_Seed + 80, 1, 0f, needsOperator: true, night: 0);
+            foreach (var b in Bots()) { b.BenchImmortal = true; b.GetComponent<BotBrain>().Puppet = true; Park(b); }
+            var log = new List<string>();
+            bool ok = true;
+            void Check(bool c, string what) { log.Add((c ? "" : "FALLA: ") + what); ok &= c; }
+            var d = Cr.Director;
+            Check(Gs.MapIndex.Value == 0 && ZoneLayout.Current == 0, $"noche 1 en {ZoneLayout.MapNames[ZoneLayout.Current]}");
+            for (int k = 0; k < 3; k++) d.RecordHide(0);
+            for (int k = 0; k < 3; k++) { d.RecordDecoy(); yield return new WaitForSeconds(9f); }
+            Check(d.Knows(CreatureDirector.Skill.IgnoreDecoys), "en la noche 1 aprende a ignorar señuelos");
+            Check(!d.Knows(CreatureDirector.Skill.LockerSearch), "en la noche 1 todavía no revisa escondites aunque se escondan");
+            Gs.BenchWinNight();
+            yield return null;
+            Check(Gs.CampaignNight.Value == 1 && Gs.Outcome.Value == 0, "al ganar pasa a la noche 2 con su transmisión");
+            Gs.ReturnToLobby();
+            yield return null; yield return null;
+            Check(ZoneLayout.Current == 1 && ZoneLayout.FindAll('K').Count > 0, $"en el lobby ya está armada la {ZoneLayout.MapNames[ZoneLayout.Current]}");
+            Gs.ClaimOperatorRpc(true);
+            yield return null;
+            Gs.StartNightRpc();
+            float t = Time.time + 5f;
+            while ((!Gs.IsNight || Cr == null) && Time.time < t) yield return null;
+            Check(Cr != null && Cr.Director == d, "la criatura de la noche 2 es la misma (recuerda)");
+            Check(Cr != null && Cr.Director.Knows(CreatureDirector.Skill.IgnoreDecoys), "sigue ignorando señuelos");
+            Check(Cr != null && Cr.Director.Knows(CreatureDirector.Skill.LockerSearch), "ya revisa escondites: los vio esconderse la noche anterior");
+            Gs.BenchEndNight("PERDIERON (banco)");
+            yield return null;
+            Check(Gs.CampaignNight.Value == 0 && Gs.Outcome.Value == -2 && CreatureDirector.Current == null, "al perder vuelve a la noche 1 y se olvida de todo");
+            Campaign.AllSkills = true;
+            Result("Campaña", ok, string.Join(" · ", log));
+        }
+
         // ================= partidas libres =================
         IEnumerator FreeRun(int seed, int bots, float minutes, RunMetrics m)
         {
-            yield return NewNight(seed, bots, 40f, needsOperator: true);
+            int night = Mathf.Abs(seed) % Campaign.Count; // se alternan las noches de la campaña
+            yield return NewNight(seed, bots, 40f, needsOperator: true, night: night);
+            Cfg.nightEventsEnabled = true;
             Line("");
-            Line($"### Partida libre · semilla {seed} · {bots} bots · hasta {minutes:0} min");
+            Line($"### Partida libre · semilla {seed} · noche {night + 1} ({Campaign.Get(night).Name}) · {bots} bots · hasta {minutes:0} min");
             yield return Measure(m, minutes * 60f);
             m.Report(Line);
         }

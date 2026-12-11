@@ -24,6 +24,7 @@ namespace Senal
             var gs = GameState.Instance;
             if (gs == null) { Debug.LogError("[Prueba] No apareció el GameState."); yield break; }
             gs.ClaimOperatorRpc(true);
+            Campaign.AllSkills = true; // la prueba rápida revisa todas las conductas de la criatura
             yield return new WaitForSeconds(0.5f);
             BotManager.Add();
             BotManager.Add();

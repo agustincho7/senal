@@ -397,8 +397,8 @@ namespace Senal
             m_LastVisualPos = transform.position;
             if (IsServer)
             {
-                Director?.Dispose();
-                Director = new CreatureDirector(m_Rng);
+                var gsn = GameState.Instance;
+                Director = CreatureDirector.ForNight(m_Rng, gsn != null ? gsn.CampaignNight.Value : 0);
                 m_GraceUntil = Time.time + Cfg.creatureGraceSeconds;
                 m_NextRaidAt = m_GraceUntil + Cfg.raidMinNightSeconds;
                 PickWander();
@@ -554,6 +554,8 @@ namespace Senal
             {
                 float d = Vector3.Distance(Flat(n.position), Flat(transform.position));
                 float perceived = n.loudness * Mathf.Clamp01(1f - d / (cfg.hearingRange * Mathf.Max(1f, n.loudness)));
+                // Una máquina andando cerca tapa voces y pasos.
+                if (n.kind != NoiseKind.Siren && n.kind != NoiseKind.Bang) perceived *= gs.MachineMask(n.position);
                 if (perceived > bestPerceived) { bestPerceived = perceived; best = n; }
             }
 
@@ -786,7 +788,12 @@ namespace Senal
                 case State.Retreat:
                     speed = cfg.creatureInvestigateSpeed;
                     if (Time.time > m_RetreatUntil) PickWander();
-                    else if (Vector3.Distance(Flat(m_Goal), Flat(transform.position)) < 1.5f) speed = 0f;
+                    else if (Vector3.Distance(Flat(m_Goal), Flat(transform.position)) < 1.5f)
+                    {
+                        // Llegó lejos: da vueltas despacio por ahí hasta que termine el respiro.
+                        m_Goal = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(m_Goal), 3, m_Rng));
+                        speed = cfg.creatureWanderSpeed;
+                    }
                     break;
                 case State.Pound:
                     // Move() se queda golpeando mientras la puerta siga cerrada.
@@ -892,13 +899,15 @@ namespace Senal
                 if (m_RaidCheck > 0f) return false;
                 m_RaidCheck = 1f;
                 if (!cfg.bunkerRaidsEnabled || grace || !gs.NeedsOperator.Value || Time.time < m_NextRaidAt) return false;
+                if (!Campaign.Get(gs.CampaignNight.Value).Raids) return false;
                 var op = SenalPlayer.Find(gs.OperatorId.Value);
                 if (op == null || !op.Alive.Value || Vector3.Distance(op.transform.position, ZoneLayout.BunkerOrigin) > 15f) return false;
                 var st = CurrentState.Value;
                 if (st == State.Chase || st == State.CheckLocker || st == State.Pound) return false;
                 bool noisy = gs.OperatorNoise >= cfg.raidOperatorNoiseThreshold;
                 bool calm = Director == null || Director.BoredFor >= cfg.raidCalmSeconds;
-                if (noisy || (calm && Roll(cfg.raidCalmChancePerSecond))) StartRaid(noisy ? "el Operador hizo mucho ruido" : "el campo está tranquilo");
+                float inten = Director != null ? Director.Intensity : 1f;
+                if (noisy || (calm && Roll(cfg.raidCalmChancePerSecond * inten))) StartRaid(noisy ? "el Operador hizo mucho ruido" : "el campo está tranquilo");
                 return false;
             }
             if (m_Raid == Raid.GoingToBunker)

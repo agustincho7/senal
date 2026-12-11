@@ -162,6 +162,22 @@ namespace Senal
             return (thump * env + scrape) * 0.9f;
         }));
 
+        static AudioClip s_Machine;
+        /// <summary>Máquina de fábrica: golpeteo grave y zumbido (en loop).</summary>
+        public static AudioClip MachineClip => s_Machine != null ? s_Machine : (s_Machine = MakeMachine());
+        static AudioClip MakeMachine()
+        {
+            var rng = new System.Random(31);
+            return Make("maquina", 1.2f, (i, t) =>
+            {
+                float hum = Mathf.Sin(t * 60f * Mathf.PI * 2f) * 0.35f + Mathf.Sin(t * 120f * Mathf.PI * 2f) * 0.15f;
+                float beat = Mathf.Repeat(t, 0.3f);
+                float thump = Mathf.Sin(beat * 90f * Mathf.PI * 2f) * Mathf.Exp(-beat * 25f) * 0.6f;
+                float hiss = ((float)rng.NextDouble() * 2f - 1f) * 0.08f;
+                return hum + thump + hiss;
+            });
+        }
+
         static AudioClip s_Scratch;
         /// <summary>Uñas rascando metal: raspones cortos e irregulares.</summary>
         public static AudioClip ScratchClip => s_Scratch != null ? s_Scratch : (s_Scratch = MakeScratch());
