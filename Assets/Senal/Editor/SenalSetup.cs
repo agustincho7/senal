@@ -170,7 +170,9 @@ namespace Senal.EditorTools
             nm.NetworkConfig.NetworkTransport = utp;
             nm.NetworkConfig.PlayerPrefab = player;
             nm.NetworkConfig.ConnectionApproval = true;
-            if (!nm.NetworkConfig.Prefabs.NetworkPrefabsLists.Contains(list)) nm.NetworkConfig.Prefabs.NetworkPrefabsLists.Add(list);
+            // NGO agrega solo su DefaultNetworkPrefabs, que repite los mismos prefabs: dejamos solo nuestra lista.
+            nm.NetworkConfig.Prefabs.NetworkPrefabsLists.Clear();
+            nm.NetworkConfig.Prefabs.NetworkPrefabsLists.Add(list);
 
             var game = new GameObject("Juego");
             var net = game.AddComponent<SenalNet>();

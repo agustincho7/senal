@@ -39,7 +39,7 @@ namespace Senal
         {
             Instance = this;
             Application.runInBackground = true; // imprescindible para probar varias ventanas
-            m_Nm = FindFirstObjectByType<NetworkManager>();
+            m_Nm = FindAnyObjectByType<NetworkManager>();
             if (m_Nm == null)
             {
                 Debug.LogError("[Señal] No hay NetworkManager en la escena. Corré 'Señal > Preparar proyecto'.");
@@ -56,6 +56,7 @@ namespace Senal
             m_Nm.ConnectionApprovalCallback = Approve;
             m_Nm.OnServerStarted += OnServerStarted;
             m_Nm.OnClientDisconnectCallback += OnClientDisconnect;
+            m_Nm.OnClientConnectedCallback += OnClientConnected;
             m_Nm.OnClientStopped += OnClientStopped;
 
             CheckPrefabs();
@@ -179,8 +180,14 @@ namespace Senal
             else if (full) response.Reason = "La partida está llena (máximo 6).";
         }
 
+        void OnClientConnected(ulong clientId)
+        {
+            Debug.Log($"[Señal] Cliente {clientId} conectado ({(m_Nm.IsServer ? "visto desde el host" : "yo")}).");
+        }
+
         void OnServerStarted()
         {
+            Debug.Log($"[Señal] Host iniciado ({CurrentMode}).");
             if (gameStatePrefab == null) { Debug.LogError("[Señal] Falta gameStatePrefab."); return; }
             var go = Instantiate(gameStatePrefab);
             go.GetComponent<NetworkObject>().Spawn();
@@ -208,6 +215,7 @@ namespace Senal
             {
                 m_Nm.OnServerStarted -= OnServerStarted;
                 m_Nm.OnClientDisconnectCallback -= OnClientDisconnect;
+                m_Nm.OnClientConnectedCallback -= OnClientConnected;
                 m_Nm.OnClientStopped -= OnClientStopped;
             }
         }

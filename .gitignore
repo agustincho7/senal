@@ -24,3 +24,4 @@ crashlytics-buildid.txt
 sysinfo.txt
 # Multiplayer Play Mode crea copias del proyecto acá
 /[Ll]ibrary/VP/
+*.slnx
