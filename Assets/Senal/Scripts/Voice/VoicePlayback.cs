@@ -92,6 +92,9 @@ namespace Senal
                 }
                 Radio.Push(item.pcm, item.pcm.Length);
             }
+            float g = SenalAudio.VoiceGain;
+            Proximity.Gain = g;
+            Radio.Gain = g;
             m_LastInterference = Interference();
             Radio.StaticLevel = m_LastInterference;
         }

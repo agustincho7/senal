@@ -17,6 +17,8 @@ namespace Senal
         float m_FriendsRefresh;
         System.Collections.Generic.List<(string name, CSteamID lobby)> m_Friends = new System.Collections.Generic.List<(string, CSteamID)>();
 
+        void Start() => SenalAudio.Load();
+
         void Update()
         {
             var net = SenalNet.Instance;
@@ -118,6 +120,27 @@ namespace Senal
             GUILayout.EndArea();
         }
 
+        static float Slider(string label, float value, float min, float max, string shown)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"{label}: {shown}", Ui.Label, GUILayout.Width(260));
+            value = GUILayout.HorizontalSlider(value, min, max);
+            GUILayout.EndHorizontal();
+            return value;
+        }
+
+        static void DrawAudioSettings()
+        {
+            float m = Slider("Volumen general", SenalAudio.Master, 0f, 1f, $"{SenalAudio.Master * 100f:0}%");
+            float e = Slider("Efectos (criatura, sirenas...)", SenalAudio.Effects, 0f, 1f, $"{SenalAudio.Effects * 100f:0}%");
+            float v = Slider("Voces y radio", SenalAudio.Voices, 0f, 1.5f, $"{SenalAudio.Voices * 100f:0}%");
+            SenalAudio.Set(m, e, v);
+            // Umbral: más alto = hay que hablar más fuerte para que el micrófono abierto transmita.
+            float th = SenalConfig.Get.voiceActivationThreshold;
+            float sens = Slider("Sensibilidad del micrófono", 1f - Mathf.InverseLerp(0.003f, 0.08f, th), 0f, 1f, $"{(1f - Mathf.InverseLerp(0.003f, 0.08f, th)) * 100f:0}%");
+            SenalAudio.SetMicThreshold(Mathf.Lerp(0.003f, 0.08f, 1f - sens));
+        }
+
         static void DrawMicSettings()
         {
             GUILayout.BeginHorizontal();
@@ -185,6 +208,7 @@ namespace Senal
             GUILayout.Label($"Sensibilidad del mouse: {SenalConfig.Get.mouseSensitivity:0.0}", Ui.Label, GUILayout.Width(260));
             SenalConfig.Get.mouseSensitivity = GUILayout.HorizontalSlider(SenalConfig.Get.mouseSensitivity, 0.3f, 6f);
             GUILayout.EndHorizontal();
+            DrawAudioSettings();
             DrawMicSettings();
             VoiceNet.MicMuted = GUILayout.Toggle(VoiceNet.MicMuted, " Micrófono abierto silenciado (M)");
 
