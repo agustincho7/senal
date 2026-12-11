@@ -27,6 +27,7 @@ namespace Senal
                     foreach (var f in HookRegistry.MapFilters) c = f.FilterCell(x, y, c);
                     var r = new Rect(origin.x + x * px, origin.y + y * px, px, px);
                     if (c == '#') Ui.Fill(r, new Color(0.3f, 0.36f, 0.3f));
+                    else if (c == 'o') Ui.Fill(r, new Color(0.22f, 0.2f, 0.12f));
                     else Ui.Fill(r, new Color(0.05f, 0.08f, 0.05f));
                 }
             }
@@ -69,6 +70,19 @@ namespace Senal
                 GUI.backgroundColor = prev;
             }
 
+            // Radar: anillos que se agrandan y se apagan. Blanco = ruido, rojo = barrido (criatura).
+            float life = SenalConfig.Get.radarPingSeconds;
+            GameState.RadarPings.RemoveAll(rp => Time.time - rp.time > life * (rp.kind == 1 ? 2f : 1f));
+            foreach (var rp in GameState.RadarPings)
+            {
+                float age = (Time.time - rp.time) / (life * (rp.kind == 1 ? 2f : 1f));
+                var p = WorldToMap(origin, px, rp.pos);
+                float size = px * (rp.kind == 1 ? 1.5f + age * 3f : 0.6f + age * 2.5f);
+                var col = rp.kind == 1 ? new Color(1f, 0.15f, 0.1f, 1f - age) : new Color(1f, 1f, 1f, 0.8f * (1f - age));
+                DrawRing(new Rect(p.x - size / 2f, p.y - size / 2f, size, size), col);
+                if (rp.kind == 1) GUI.Label(new Rect(p.x + size / 2f, p.y - 8f, 80f, 18f), "<color=#ff5040>¿?</color>", Ui.Tiny);
+            }
+
             // Puntos: piezas, jugadores, lo que agreguen los ganchos.
             s_Blips.Clear();
             foreach (var s in HookRegistry.MapSources) s.CollectBlips(s_Blips);
@@ -82,6 +96,15 @@ namespace Senal
                 if (!string.IsNullOrEmpty(b.label))
                     GUI.Label(new Rect(p.x + size / 2f + 1f, p.y - 9f, 120f, 20f), b.label, Ui.Tiny);
             }
+        }
+
+        static void DrawRing(Rect r, Color c)
+        {
+            float t = Mathf.Max(1f, r.width * 0.08f);
+            Ui.Fill(new Rect(r.x, r.y, r.width, t), c);
+            Ui.Fill(new Rect(r.x, r.yMax - t, r.width, t), c);
+            Ui.Fill(new Rect(r.x, r.y, t, r.height), c);
+            Ui.Fill(new Rect(r.xMax - t, r.y, t, r.height), c);
         }
 
         static Rect CellRect(Vector2 origin, float px, Vector2Int c) => new Rect(origin.x + c.x * px, origin.y + c.y * px, px, px);

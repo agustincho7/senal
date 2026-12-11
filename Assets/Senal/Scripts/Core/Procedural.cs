@@ -149,6 +149,16 @@ namespace Senal
             });
         }
 
+        static AudioClip s_Step;
+        /// <summary>Paso pesado y seco de la criatura.</summary>
+        public static AudioClip FootstepClip => s_Step != null ? s_Step : (s_Step = Make("paso", 0.35f, (i, t) =>
+        {
+            float env = Mathf.Exp(-t * 18f);
+            float thump = Mathf.Sin(t * 48f * Mathf.PI * 2f) * 0.9f;
+            float scrape = (Mathf.PerlinNoise(t * 900f, 0.3f) * 2f - 1f) * 0.35f * Mathf.Exp(-t * 9f);
+            return (thump * env + scrape) * 0.9f;
+        }));
+
         static AudioClip s_Beep;
         /// <summary>Pitido de la baliza (tres bips agudos).</summary>
         public static AudioClip BeepClip => s_Beep != null ? s_Beep : (s_Beep = Make("baliza", 0.9f, (i, t) =>

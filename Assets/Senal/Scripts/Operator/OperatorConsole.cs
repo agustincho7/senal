@@ -53,6 +53,7 @@ namespace Senal
                 if (Inp.Down(KeyCode.Alpha1)) SecurityCameras.Selected = 0;
                 if (Inp.Down(KeyCode.Alpha2)) SecurityCameras.Selected = 1;
                 if (Inp.Down(KeyCode.Alpha3)) SecurityCameras.Selected = 2;
+                if (Inp.Down(KeyCode.R)) gs.RadarSweepRpc();
             }
 
             m_NoiseTimer -= Time.deltaTime;
@@ -78,7 +79,7 @@ namespace Senal
             float W = Ui.Width;
             Ui.Fill(new Rect(0, 0, W, Ui.VirtualHeight), new Color(0.02f, 0.03f, 0.02f, 0.97f));
             GUI.Label(new Rect(20, 12, 600, 40), "CONSOLA DEL OPERADOR", Ui.Title);
-            GUI.Label(new Rect(W - 420, 20, 400, 30), "E o Esc: levantarte  ·  V: hablar por radio  ·  1/2/3: cámaras", Ui.Tiny);
+            GUI.Label(new Rect(W - 420, 20, 400, 30), "E o Esc: levantarte  ·  V: radio  ·  1/2/3: cámaras  ·  R: radar", Ui.Tiny);
 
             // ---- Cámara ----
             var feed = new Rect(20, 60, 740, 416);
@@ -127,6 +128,9 @@ namespace Senal
                 string label = gs.ActiveSiren.Value == i ? "SONANDO" : $"{ZoneLayout.SirenNames[i]} (-{cfg.sirenCost:0})";
                 if (GUI.Button(new Rect(250 + i * 200, y, 190, 30), label)) gs.SirenRpc(i);
             }
+            float cd = gs.RadarCooldownLeft;
+            string radarLabel = cd > 0f ? $"Radar ({cd:0}s)" : $"Barrido de radar (-{cfg.radarSweepCost:0})";
+            if (GUI.Button(new Rect(650, y, 110, 30), radarLabel, Ui.SmallButton)) gs.RadarSweepRpc();
             y += 38;
             for (int i = 0; i < 3; i++)
             {

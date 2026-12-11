@@ -21,14 +21,14 @@ MonoBehaviour:
   fogColor: {r: 0.07, g: 0.08, b: 0.09, a: 1}
   flashlightRange: 16
   flashlightAngle: 55
-  radioDelaySeconds: 1
+  radioDelaySeconds: 1.5
   proximityVoiceRange: 22
   voiceActivationThreshold: 0.015
   radioInterferenceRange: 14
   creatureWanderSpeed: 1.8
-  creatureInvestigateSpeed: 3.4
-  creatureChaseSpeed: 5
-  hearingRange: 40
+  creatureInvestigateSpeed: 3
+  creatureChaseSpeed: 4.6
+  hearingRange: 32
   hearingThreshold: 0.07
   chaseStartDistance: 14
   chaseMemorySeconds: 3.5

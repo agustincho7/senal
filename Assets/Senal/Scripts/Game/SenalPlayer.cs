@@ -46,6 +46,19 @@ namespace Senal
         CharacterController m_Cc;
         Transform m_Head;
         Light m_Flashlight;
+
+        /// <summary>Cerca de la criatura la linterna parpadea (más cuanto más cerca).</summary>
+        bool FlickerOff()
+        {
+            var c = CreatureAI.Instance;
+            if (c == null || IsOperatorRole) return false;
+            float d = Vector3.Distance(c.transform.position, transform.position);
+            float k = 1f - d / Cfg.flashlightFlickerRange;
+            if (k <= 0f) return false;
+            // Ruido determinista por tiempo: apagones cortos e irregulares.
+            float n = Mathf.PerlinNoise(Time.time * 9f, OwnerClientId * 3.1f);
+            return n < k * 0.55f;
+        }
         GameObject m_Body, m_CarryVisual;
         float m_Pitch, m_VerticalVelocity, m_PitchSendTimer;
         bool m_Cranking, m_NeedsLobbyTeleport;
@@ -147,7 +160,7 @@ namespace Senal
 
             // Los muertos no se ven (salvo para otros muertos, como fantasmas).
             if (!IsOwner) m_Body.SetActive(alive || !localAlive);
-            m_Flashlight.enabled = FlashlightOn.Value && alive;
+            m_Flashlight.enabled = FlashlightOn.Value && alive && !FlickerOff();
             m_CarryVisual.SetActive(alive && CarriedPiece.Value >= 0);
             if (!IsOwner) m_Head.localRotation = Quaternion.Euler(LookPitch.Value, 0f, 0f);
 

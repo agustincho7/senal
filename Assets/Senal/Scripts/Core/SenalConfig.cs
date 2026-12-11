@@ -27,20 +27,27 @@ namespace Senal
 
         [Header("Voz y radio")]
         [Tooltip("Retraso de la radio en segundos (el doc dice 1 a 2 s).")]
-        public float radioDelaySeconds = 1.0f;
+        public float radioDelaySeconds = 1.5f;
         [Tooltip("Distancia máxima a la que se escucha la voz por proximidad.")]
         public float proximityVoiceRange = 22f;
         [Tooltip("Volumen mínimo (RMS) para que el micrófono abierto transmita.")]
         public float voiceActivationThreshold = 0.015f;
         [Tooltip("A cuántos metros de la criatura la radio empieza a tener estática.")]
         public float radioInterferenceRange = 14f;
+        [Tooltip("Probabilidad de que se corte un pedacito de la radio (0 a 1). Cerca de la criatura se corta más.")]
+        public float radioDropoutChance = 0.08f;
 
         [Header("Criatura (lo usa el host)")]
+        [Tooltip("Segundos al empezar la noche en que la criatura no oye nada y deambula.")]
+        public float creatureGraceSeconds = 40f;
         public float creatureWanderSpeed = 1.8f;
-        public float creatureInvestigateSpeed = 3.4f;
-        public float creatureChaseSpeed = 5.0f;
+        public float creatureInvestigateSpeed = 3.0f;
+        [Tooltip("Correr (sprintSpeed) es más rápido: si te guían bien, te escapás.")]
+        public float creatureChaseSpeed = 4.6f;
+        [Tooltip("Qué tan mal ubica un sonido: error en metros por cada metro de distancia.")]
+        public float hearingImprecision = 0.25f;
         [Tooltip("Hasta dónde llega un sonido de volumen 1.")]
-        public float hearingRange = 40f;
+        public float hearingRange = 32f;
         [Tooltip("Volumen percibido mínimo para que la criatura reaccione.")]
         public float hearingThreshold = 0.07f;
         [Tooltip("Si escucha a un jugador más cerca que esto, lo persigue.")]
@@ -48,6 +55,8 @@ namespace Senal
         [Tooltip("Segundos que sigue persiguiendo sin volver a escuchar al jugador.")]
         public float chaseMemorySeconds = 3.5f;
         public float killDistance = 1.3f;
+        [Tooltip("A cuántos metros la linterna empieza a parpadear por la criatura.")]
+        public float flashlightFlickerRange = 12f;
         [Tooltip("Multiplica el volumen del micrófono antes de dárselo a la criatura.")]
         public float micLoudnessGain = 4f;
         [Tooltip("Cuando alguien habla por radio, las radios de los demás suenan con este factor y la criatura las escucha.")]
@@ -67,6 +76,15 @@ namespace Senal
         public float doorCost = 4f;
         public float sirenCost = 15f;
         public float doorCooldown = 2.5f;
+        [Tooltip("Segundos que un ruido queda marcado en el radar del Operador.")]
+        public float radarPingSeconds = 4f;
+        [Tooltip("Volumen mínimo para que un ruido aparezca en el radar.")]
+        public float radarThreshold = 0.15f;
+        [Tooltip("Barrido de radar: muestra más o menos dónde está la criatura.")]
+        public float radarSweepCost = 4f;
+        public float radarSweepCooldown = 5f;
+        [Tooltip("Error en metros de la posición que da el barrido.")]
+        public float radarSweepError = 6f;
         public float firstFuseDelay = 60f;
         public float fuseMinInterval = 45f;
         public float fuseMaxInterval = 100f;

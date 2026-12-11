@@ -16,6 +16,7 @@ namespace Senal
     ///   1 2 3  cámaras de seguridad
     ///   R T  sirenas (índice 0 y 1)
     ///   L  reflector (se prende con "Luces")
+        ///   o  contenedor (obstáculo para esconderse: no se pasa, tapa la vista)
     /// </summary>
     public static class ZoneLayout
     {
@@ -32,22 +33,22 @@ namespace Senal
             "#.#.###...#.p###..#..#.#",
             "#.....#...#....#..#.p..#",
             "###a#################c##",
-            "#p..#.....R...........##",
+            "#p..#...o.R.........o.##",
             "#...#..####...####.....#",
             "#.###..#..#.M.#..#.###.#",
             "#......#p.#...#..#...#.#",
             "#.###..#..#...#.p#.#.#.#",
             "#...#..##.##.##.##.#...#",
-            "#.p.#..........3.....#.#",
-            "#...####..A..........#p#",
+            "#.p.#...o...o..3..o..#.#",
+            "#...####..A...o..o...#p#",
             "#..L...#.....######..#.#",
             "#.####.#.##..#....#....#",
             "#....#.......#.p..b..T.#",
             "#.p..#.2##.#.#....#....#",
             "#.##.#...#.#.######.##.#",
             "#..#.###.#.#.......L...#",
-            "#..#.....#...###.......#",
-            "#p....L..#....S.......p#",
+            "#..#.....#...###.o..o..#",
+            "#p....L..#....S...o...p#",
             "########################",
         };
 
@@ -133,7 +134,7 @@ namespace Senal
         public static bool Walkable(int x, int y, int doorsClosedMask)
         {
             char c = Cell(x, y);
-            if (c == '#') return false;
+            if (c == '#' || c == 'o') return false;
             int d = DoorIndex(c);
             if (d >= 0 && (doorsClosedMask & (1 << d)) != 0) return false;
             return true;

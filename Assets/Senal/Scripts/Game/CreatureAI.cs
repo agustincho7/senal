@@ -34,7 +34,12 @@ namespace Senal
         // ---- visual ----
         Transform m_Visual;
         Renderer[] m_Eyes;
-        AudioSource m_Growl;
+        Light m_EyeLight;
+        Transform m_ArmL, m_ArmR;
+        AudioSource m_Growl, m_Steps;
+        Vector3 m_LastVisualPos;
+        float m_StepDist;
+        float m_GraceUntil;
 
         static SenalConfig Cfg => SenalConfig.Get;
 
@@ -42,22 +47,42 @@ namespace Senal
         {
             m_Visual = new GameObject("Visual").transform;
             m_Visual.SetParent(transform, false);
-            var dark = new Color(0.06f, 0.06f, 0.07f);
-            Procedural.Prim(PrimitiveType.Capsule, "Cuerpo", m_Visual, new Vector3(0f, 1.3f, 0f), new Vector3(1.0f, 1.3f, 0.8f), dark, false);
-            Procedural.Prim(PrimitiveType.Sphere, "Cabeza", m_Visual, new Vector3(0f, 2.55f, 0.15f), new Vector3(0.7f, 0.55f, 0.8f), dark, false);
-            Procedural.Box("BrazoI", m_Visual, new Vector3(-0.65f, 1.2f, 0.2f), new Vector3(0.18f, 1.6f, 0.18f), dark, false);
-            Procedural.Box("BrazoD", m_Visual, new Vector3(0.65f, 1.2f, 0.2f), new Vector3(0.18f, 1.6f, 0.18f), dark, false);
-            var e1 = Procedural.Prim(PrimitiveType.Sphere, "OjoI", m_Visual, new Vector3(-0.15f, 2.6f, 0.5f), Vector3.one * 0.1f, Color.red, false, 3f);
-            var e2 = Procedural.Prim(PrimitiveType.Sphere, "OjoD", m_Visual, new Vector3(0.15f, 2.6f, 0.5f), Vector3.one * 0.1f, Color.red, false, 3f);
+            // Silueta alta y flaca, encorvada hacia adelante, casi negra: se recorta contra la niebla.
+            var dark = new Color(0.02f, 0.02f, 0.025f);
+            var body = new GameObject("Torso").transform;
+            body.SetParent(m_Visual, false);
+            body.localRotation = Quaternion.Euler(14f, 0f, 0f);
+            Procedural.Prim(PrimitiveType.Capsule, "Cuerpo", body, new Vector3(0f, 1.7f, 0f), new Vector3(0.55f, 1.25f, 0.45f), dark, false);
+            Procedural.Box("PiernaI", m_Visual, new Vector3(-0.18f, 0.55f, 0f), new Vector3(0.12f, 1.1f, 0.12f), dark, false);
+            Procedural.Box("PiernaD", m_Visual, new Vector3(0.18f, 0.55f, 0f), new Vector3(0.12f, 1.1f, 0.12f), dark, false);
+            Procedural.Prim(PrimitiveType.Sphere, "Cabeza", body, new Vector3(0f, 3.1f, 0.25f), new Vector3(0.42f, 0.6f, 0.5f), dark, false);
+            // Brazos larguísimos que casi tocan el piso
+            m_ArmL = Procedural.Box("BrazoI", body, new Vector3(-0.42f, 1.55f, 0.2f), new Vector3(0.09f, 2.3f, 0.09f), dark, false).transform;
+            m_ArmR = Procedural.Box("BrazoD", body, new Vector3(0.42f, 1.55f, 0.2f), new Vector3(0.09f, 2.3f, 0.09f), dark, false).transform;
+            var e1 = Procedural.Prim(PrimitiveType.Sphere, "OjoI", body, new Vector3(-0.1f, 3.15f, 0.47f), Vector3.one * 0.07f, Color.white, false, 4f);
+            var e2 = Procedural.Prim(PrimitiveType.Sphere, "OjoD", body, new Vector3(0.1f, 3.15f, 0.47f), Vector3.one * 0.07f, Color.white, false, 4f);
             m_Eyes = new[] { e1.GetComponent<Renderer>(), e2.GetComponent<Renderer>() };
+            // Los ojos alumbran un poco: es lo primero que ves en la niebla.
+            m_EyeLight = new GameObject("LuzOjos").AddComponent<Light>();
+            m_EyeLight.transform.SetParent(body, false);
+            m_EyeLight.transform.localPosition = new Vector3(0f, 3.15f, 0.7f);
+            m_EyeLight.type = LightType.Point;
+            m_EyeLight.range = 4f;
+            m_EyeLight.intensity = 0.6f;
             m_Growl = Procedural.Source(gameObject, Procedural.Growl(), true, 1f, 22f, 0.8f);
+            m_Steps = Procedural.Source(gameObject, Procedural.FootstepClip, false, 1f, 20f, 1f);
         }
 
         public override void OnNetworkSpawn()
         {
             Instance = this;
             m_Growl.Play();
-            if (IsServer) PickWander();
+            m_LastVisualPos = transform.position;
+            if (IsServer)
+            {
+                m_GraceUntil = Time.time + Cfg.creatureGraceSeconds;
+                PickWander();
+            }
         }
 
         public override void OnNetworkDespawn()
@@ -80,10 +105,28 @@ namespace Senal
             var st = CurrentState.Value;
             float t = Time.time;
             m_Visual.localPosition = new Vector3(0f, Mathf.Abs(Mathf.Sin(t * (st == State.Chase ? 9f : 4f))) * 0.12f, 0f);
-            float glow = st == State.Chase ? 6f : st == State.Investigate ? 3f : 1.2f;
-            foreach (var r in m_Eyes) Procedural.SetEmission(r, Color.red, glow * (0.8f + 0.2f * Mathf.Sin(t * 13f)));
+            var eyeColor = st == State.Chase ? new Color(1f, 0.15f, 0.1f) : new Color(1f, 0.95f, 0.8f);
+            float glow = st == State.Chase ? 6f : st == State.Investigate ? 3f : 1.5f;
+            foreach (var r in m_Eyes) Procedural.SetEmission(r, eyeColor, glow * (0.8f + 0.2f * Mathf.Sin(t * 13f)));
+            m_EyeLight.color = eyeColor;
+            m_EyeLight.intensity = st == State.Chase ? 1.4f : 0.5f;
             m_Growl.pitch = st == State.Chase ? 1.3f : st == State.Pound ? 1.1f : 0.8f;
             m_Growl.volume = st == State.Wander ? 0.5f : 1f;
+
+            // Brazos que se balancean y pasos que se oyen de cerca.
+            var moved = transform.position - m_LastVisualPos; moved.y = 0f;
+            m_LastVisualPos = transform.position;
+            float sway = Mathf.Sin(t * (st == State.Chase ? 10f : 3f)) * (st == State.Chase ? 35f : 12f);
+            m_ArmL.localRotation = Quaternion.Euler(sway, 0f, 0f);
+            m_ArmR.localRotation = Quaternion.Euler(-sway, 0f, 0f);
+            m_StepDist += moved.magnitude;
+            if (m_StepDist > (st == State.Chase ? 1.6f : 1.1f))
+            {
+                m_StepDist = 0f;
+                m_Steps.pitch = 0.8f + Random.value * 0.25f;
+                m_Steps.volume = st == State.Chase ? 1f : 0.7f;
+                m_Steps.Play();
+            }
         }
 
         // ================= cerebro (host) =================
@@ -95,6 +138,7 @@ namespace Senal
             // 1) Escuchar
             m_Noises.Clear();
             NoiseSystem.Drain(m_Noises);
+            if (Time.time < m_GraceUntil) m_Noises.Clear(); // período de gracia: todavía no oye
             float bestPerceived = 0f;
             NoiseEvent best = default;
             foreach (var n in m_Noises)
@@ -110,18 +154,20 @@ namespace Senal
                 var src = best.sourceClientId != NoiseSystem.NoSource ? SenalPlayer.Find(best.sourceClientId) : null;
                 bool validVictim = src != null && src.Alive.Value && !src.IsOperatorRole;
 
+                // No ubica bien los sonidos: cuanto más lejos, más le erra.
+                var guess = Blur(best.position, d);
                 if (CurrentState.Value == State.Chase && best.kind != NoiseKind.Siren)
                 {
-                    if (best.sourceClientId == m_ChaseTarget) m_LastHeardTime = Time.time;
-                    else if (validVictim && d < cfg.chaseStartDistance * 0.5f) StartChase(best.sourceClientId);
+                    if (best.sourceClientId == m_ChaseTarget) { m_LastHeardTime = Time.time; m_LastHeardPos = Blur(best.position, d * 0.3f); }
+                    else if (validVictim && d < cfg.chaseStartDistance * 0.5f) StartChase(best.sourceClientId, guess);
                 }
                 else if (validVictim && d <= cfg.chaseStartDistance && best.kind != NoiseKind.Siren)
                 {
-                    StartChase(best.sourceClientId);
+                    StartChase(best.sourceClientId, guess);
                 }
                 else
                 {
-                    SetInvestigate(best.position);
+                    SetInvestigate(guess);
                 }
                 DebugText = $"oyó {best.kind} vol {best.loudness:0.00} percibido {bestPerceived:0.00} a {d:0}m";
             }
@@ -137,11 +183,13 @@ namespace Senal
                         float d = Vector3.Distance(Flat(p.transform.position), Flat(transform.position));
                         if (Time.time - m_LastHeardTime > cfg.chaseMemorySeconds && d > 3f)
                         {
-                            // Lo perdió: va al último lugar donde lo escuchó.
-                            SetInvestigate(m_Goal);
+                            // Lo perdió: va al último lugar donde lo escuchó y se queda olfateando.
+                            SetInvestigate(m_LastHeardPos);
+                            m_LingerTimer = 4f;
                             break;
                         }
-                        m_Goal = p.transform.position;
+                        // No ve: sólo sabe dónde lo oyó por última vez. Muy de cerca, lo siente.
+                        m_Goal = d < 4f ? p.transform.position : m_LastHeardPos;
                         m_HasGoal = true;
                         speed = cfg.creatureChaseSpeed;
                         break;
@@ -187,9 +235,23 @@ namespace Senal
 
         static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
 
-        void StartChase(ulong client)
+        Vector3 m_LastHeardPos;
+
+        Vector3 Blur(Vector3 pos, float distance)
+        {
+            float err = Mathf.Min(distance * Cfg.hearingImprecision, 9f);
+            float a = (float)m_Rng.NextDouble() * Mathf.PI * 2f;
+            float r = (float)m_Rng.NextDouble() * err;
+            var p = pos + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r);
+            // Que no apunte adentro de una pared
+            var c = ZoneLayout.WorldToCell(p);
+            return ZoneLayout.Walkable(c.x, c.y, 0) ? p : pos;
+        }
+
+        void StartChase(ulong client, Vector3 heardAt)
         {
             m_ChaseTarget = client;
+            m_LastHeardPos = heardAt;
             m_LastHeardTime = Time.time;
             CurrentState.Value = State.Chase;
             m_HasGoal = true;

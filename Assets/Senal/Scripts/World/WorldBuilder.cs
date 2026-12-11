@@ -65,6 +65,18 @@ namespace Senal
                 }
             }
 
+            // Contenedores: obstáculos para cortar la vista y esconderse.
+            var crateColors = new[] { new Color(0.35f, 0.16f, 0.12f), new Color(0.15f, 0.25f, 0.3f), new Color(0.3f, 0.3f, 0.15f) };
+            int ci = 0;
+            foreach (var cell in ZoneLayout.FindAll('o'))
+            {
+                var c = ZoneLayout.CellCenter(cell);
+                float hgt = 2.4f + (ci % 2) * 0.5f;
+                var box = Procedural.Box("Contenedor", root, c + Vector3.up * hgt / 2f, new Vector3(cs * 0.95f, hgt, cs * 0.95f), crateColors[ci % crateColors.Length]);
+                box.transform.rotation = Quaternion.Euler(0f, (ci * 37) % 9 - 4f, 0f);
+                ci++;
+            }
+
             // Puertas
             var doors = ZoneLayout.Doors;
             for (int i = 0; i < 3; i++)

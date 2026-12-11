@@ -53,6 +53,12 @@ namespace Senal
             power = gs.Power.Value;
             yield return new WaitForSeconds(5f);
             Check($"La energía baja sola ({power:0.0} -> {gs.Power.Value:0.0} en 5 s)", gs.Power.Value < power);
+            Check("La criatura no persigue durante el período de gracia", CreatureAI.Instance != null && CreatureAI.Instance.CurrentState.Value != CreatureAI.State.Chase);
+            int before = GameState.RadarPings.Count;
+            power = gs.Power.Value;
+            gs.RadarSweepRpc();
+            yield return new WaitForSeconds(0.5f);
+            Check($"Barrido de radar ({GameState.RadarPings.Count - before} marca, energía {power:0.0} -> {gs.Power.Value:0.0})", GameState.RadarPings.Count > before && gs.Power.Value < power);
             Debug.Log("[Prueba] Fin.");
         }
 

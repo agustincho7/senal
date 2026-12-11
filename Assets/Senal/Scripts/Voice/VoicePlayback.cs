@@ -19,6 +19,8 @@ namespace Senal
         AudioSource m_Click;
         float m_LastRadioRelease = -10f;
 
+        float m_LastInterference;
+        int m_Drop;
         static AudioClip s_Click;
         static AudioClip ClickClip => s_Click != null ? s_Click : (s_Click = Procedural.Click());
 
@@ -81,9 +83,17 @@ namespace Senal
                 var item = m_RadioQueue.Dequeue();
                 if (Time.time - m_LastRadioRelease > 0.4f) m_Click.Play();
                 m_LastRadioRelease = Time.time;
+                // Cortes: un pedacito se pierde (más si la criatura está cerca). Mantiene el ritmo con silencio.
+                float drop = SenalConfig.Get.radioDropoutChance + m_LastInterference * 0.35f;
+                if (m_Drop > 0 || Random.value < drop)
+                {
+                    m_Drop = m_Drop > 0 ? m_Drop - 1 : Random.Range(1, 4);
+                    System.Array.Clear(item.pcm, 0, item.pcm.Length);
+                }
                 Radio.Push(item.pcm, item.pcm.Length);
             }
-            Radio.StaticLevel = Interference();
+            m_LastInterference = Interference();
+            Radio.StaticLevel = m_LastInterference;
         }
 
         /// <summary>Estática según qué tan cerca está la criatura de quien habla o de quien escucha.</summary>

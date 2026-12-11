@@ -66,6 +66,10 @@ namespace Senal
         public NetworkVariable<ulong> PendingCarrier = new NetworkVariable<ulong>(ulong.MaxValue);
         public NetworkVariable<float> PendingUntil = new NetworkVariable<float>(0f);
 
+        /// <summary>Radar del Operador: ruidos (0) y barridos que ubican a la criatura (1). Sólo en la compu del Operador.</summary>
+        public static readonly List<(Vector3 pos, byte kind, float time)> RadarPings = new List<(Vector3, byte, float)>();
+        float m_RadarCooldownUntil, m_RadarNoiseThrottle;
+
         /// <summary>Código que ve el que está en la antena (sólo en su computadora; -1 si no hay).</summary>
         public static int LocalCode = -1;
 
@@ -97,6 +101,7 @@ namespace Senal
             CurrentPhase.OnValueChanged += OnPhaseChanged;
             if (IsServer)
             {
+                SenalEvents.Noise += OnServerNoise;
                 NetworkManager.OnClientDisconnectCallback += OnClientDisconnected;
                 RadioDelay.Value = Cfg.radioDelaySeconds;
             }
@@ -105,6 +110,7 @@ namespace Senal
         public override void OnNetworkDespawn()
         {
             CurrentPhase.OnValueChanged -= OnPhaseChanged;
+            if (IsServer) SenalEvents.Noise -= OnServerNoise;
             if (IsServer && NetworkManager != null) NetworkManager.OnClientDisconnectCallback -= OnClientDisconnected;
             if (Instance == this) Instance = null;
         }
@@ -269,6 +275,40 @@ namespace Senal
             m_PendingCode = m_Rng.Next(100, 1000);
             ShowCodeRpc(PendingCarrier.Value, m_PendingCode);
         }
+
+        /// <summary>Barrido de radar: ubica a la criatura con error. Gasta energía.</summary>
+        [Rpc(SendTo.Server)]
+        public void RadarSweepRpc(RpcParams p = default)
+        {
+            if (!SenderIsOperator(p) || Time.time < m_RadarCooldownUntil) return;
+            if (!CamerasOnline) { Announce("El radar no anda: sin energía o fusible de CÁMARAS.", true); return; }
+            if (Power.Value < Cfg.radarSweepCost) { Announce("No hay energía para el radar.", true); return; }
+            m_RadarCooldownUntil = Time.time + Cfg.radarSweepCooldown;
+            Power.Value -= Cfg.radarSweepCost;
+            var c = CreatureAI.Instance;
+            if (c == null) return;
+            float a = (float)m_Rng.NextDouble() * Mathf.PI * 2f, r = (float)m_Rng.NextDouble() * Cfg.radarSweepError;
+            RadarPingRpc(c.transform.position + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r), 1);
+        }
+
+        /// <summary>(Host) Los ruidos fuertes de la zona aparecen en el radar, sin decir qué fueron.</summary>
+        void OnServerNoise(NoiseEvent n)
+        {
+            if (!IsNight || n.loudness < Cfg.radarThreshold || !ZoneLayout.InZone(n.position) || !CamerasOnline) return;
+            if (Time.time < m_RadarNoiseThrottle) return;
+            m_RadarNoiseThrottle = Time.time + 0.4f;
+            RadarPingRpc(n.position, 0);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        public void RadarPingRpc(Vector3 pos, byte kind)
+        {
+            if (SenalPlayer.Local == null || !SenalPlayer.Local.IsOperatorRole) return;
+            RadarPings.Add((pos, kind, Time.time));
+            if (RadarPings.Count > 30) RadarPings.RemoveAt(0);
+        }
+
+        public float RadarCooldownLeft => Mathf.Max(0f, m_RadarCooldownUntil - Time.time);
 
         [Rpc(SendTo.Server)]
         public void ResetFuseRpc(int fuse, RpcParams p = default)
