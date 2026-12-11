@@ -112,6 +112,41 @@ namespace Senal
         [Header("Objetivo")]
         [Range(1, 6)] public int pieceCount = 4;
 
+        [Header("Director de la criatura, estilo Alien (lo usa el host)")]
+        [Tooltip("El Director sabe dónde está cada uno, no persigue: le pasa pistas vagas a la criatura y maneja olas de tensión y calma.")]
+        public bool directorEnabled = true;
+        [Tooltip("Medidor de amenaza de cada jugador (0 a este valor). Si alguien lo llena, el Director aleja a la criatura.")]
+        public float menaceMax = 100f;
+        public float menaceChasePerSecond = 6f;
+        [Tooltip("Cuánto sube por segundo con la criatura pegada (baja con la distancia hasta menaceProximityRange).")]
+        public float menaceProximityPerSecond = 6f;
+        public float menaceProximityRange = 12f;
+        public float menaceDecayPerSecond = 3f;
+        [Tooltip("Respiro: segundos que la criatura se aleja después de un pico de tensión.")]
+        public float relaxMinSeconds = 25f;
+        public float relaxMaxSeconds = 40f;
+        [Tooltip("Durante el respiro se va al menos a esta distancia de todos.")]
+        public float relaxMinDistance = 28f;
+        [Tooltip("Cada cuánto el Director le pasa una pista si la criatura anda sin rumbo.")]
+        public float hintIntervalSeconds = 20f;
+        [Tooltip("Si nadie la tuvo cerca en este tiempo, la pista es más precisa.")]
+        public float boredSeconds = 35f;
+        public float presenceRange = 16f;
+        [Tooltip("Radio de la zona de la pista: grande al principio, más chica si hace rato que nadie la ve.")]
+        public float hintRadiusMax = 14f;
+        public float hintRadiusMin = 5f;
+        [Tooltip("Preferencias al elegir a quién mandarla: al que hace ruido, al que está solo, evitar al que ya sufrió y no repetir.")]
+        public float hintPreferNoise = 1.5f;
+        public float hintPreferAlone = 1f;
+        public float hintAvoidMenace = 1.2f;
+        public float hintRepeatPenalty = 0.8f;
+        [Tooltip("La criatura ve de cerca: a esta distancia siempre, y más lejos si tenés la linterna prendida y la mirás de frente.")]
+        public float creatureSightRange = 4.5f;
+        public float creatureFlashlightSightRange = 11f;
+        public float creatureSightAngle = 110f;
+        [Tooltip("Puntos que revisa al buscar en una zona.")]
+        public int searchPoints = 4;
+
         [Header("Troleo entre los de campo (lo usa el host)")]
         public float shoveRange = 2.2f;
         public float shoveForce = 9f;

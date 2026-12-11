@@ -11,7 +11,86 @@ namespace Senal
     /// </summary>
     public class CreatureAI : NetworkBehaviour
     {
-        public enum State : byte { Wander, Investigate, Chase, Pound, Ambush, Feint }
+        public enum State : byte { Wander, Investigate, Chase, Pound, Ambush, Feint, Search, Retreat }
+
+        /// <summary>(Host) El Director que le pasa pistas y maneja el ritmo.</summary>
+        public CreatureDirector Director { get; private set; }
+        float m_RetreatUntil, m_SightTimer;
+        Vector3 m_SearchCenter;
+        float m_SearchRadius;
+        int m_SearchLeft;
+        bool m_SearchAfterInvestigate;
+
+        public bool IsChasing(ulong client) => (CurrentState.Value == State.Chase || CurrentState.Value == State.Feint) && m_ChaseTarget == client;
+        /// <summary>Anda sin rumbo: acepta una pista del Director.</summary>
+        public bool WantsHint => CurrentState.Value == State.Wander;
+
+        public void DirectorHint(Vector3 center, float radius)
+        {
+            StartSearch(center, radius, Cfg.searchPoints);
+            DebugText = "recibió una pista del Director";
+        }
+
+        public void DirectorRetreat(Vector3 far, float seconds)
+        {
+            m_RetreatUntil = Time.time + seconds;
+            m_ChaseTarget = NoiseSystem.NoSource;
+            m_Goal = far;
+            m_HasGoal = true;
+            CurrentState.Value = State.Retreat;
+            DebugText = "el Director la aleja";
+        }
+
+        void StartSearch(Vector3 center, float radius, int points)
+        {
+            m_SearchCenter = center;
+            m_SearchRadius = radius;
+            m_SearchLeft = Mathf.Max(1, points);
+            m_ChaseTarget = NoiseSystem.NoSource;
+            NextSearchPoint();
+            CurrentState.Value = State.Search;
+        }
+
+        void NextSearchPoint()
+        {
+            m_SearchLeft--;
+            var cell = ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(m_SearchCenter), Mathf.Max(1, Mathf.RoundToInt(m_SearchRadius / ZoneLayout.CellSize)), m_Rng);
+            m_Goal = ZoneLayout.CellCenter(cell);
+            m_HasGoal = true;
+            m_LingerTimer = 1f + (float)m_Rng.NextDouble() * 1.5f;
+        }
+
+        /// <summary>Ve sólo de cerca, o más lejos si le apuntás con la linterna. No ve a través de paredes ni contenedores.</summary>
+        SenalPlayer Spot(GameState gs)
+        {
+            var cfg = Cfg;
+            var me = Flat(transform.position);
+            SenalPlayer best = null;
+            float bestD = float.MaxValue;
+            foreach (var p in SenalPlayer.All)
+            {
+                if (!p.Alive.Value || p.IsOperatorRole) continue;
+                var to = Flat(p.transform.position) - me;
+                float d = to.magnitude;
+                bool inRange = d < cfg.creatureSightRange;
+                if (!inRange && p.FlashlightOn.Value && d < cfg.creatureFlashlightSightRange && d > 0.01f)
+                    inRange = Vector3.Angle(transform.forward, to / d) < cfg.creatureSightAngle * 0.5f;
+                if (!inRange || d >= bestD || !LineOfSight(me, Flat(p.transform.position), gs.DoorsClosed.Value)) continue;
+                best = p; bestD = d;
+            }
+            return best;
+        }
+
+        static bool LineOfSight(Vector3 a, Vector3 b, int doors)
+        {
+            float len = Vector3.Distance(a, b);
+            for (float t = 0.5f; t < len; t += 0.5f)
+            {
+                var c = ZoneLayout.WorldToCell(Vector3.Lerp(a, b, t / len));
+                if (!ZoneLayout.Walkable(c.x, c.y, doors)) return false;
+            }
+            return true;
+        }
 
         public static CreatureAI Instance { get; private set; }
         public NetworkVariable<State> CurrentState = new NetworkVariable<State>(State.Wander);
@@ -92,6 +171,8 @@ namespace Senal
             m_LastVisualPos = transform.position;
             if (IsServer)
             {
+                Director?.Dispose();
+                Director = new CreatureDirector(m_Rng);
                 m_GraceUntil = Time.time + Cfg.creatureGraceSeconds;
                 PickWander();
             }
@@ -100,6 +181,8 @@ namespace Senal
         public override void OnNetworkDespawn()
         {
             if (Instance == this) Instance = null;
+            Director?.Dispose();
+            Director = null;
         }
 
         void Update()
@@ -119,7 +202,7 @@ namespace Senal
             m_Visual.localPosition = new Vector3(0f, Mathf.Abs(Mathf.Sin(t * (st == State.Chase ? 9f : 4f))) * 0.12f, 0f);
             bool hunting = st == State.Chase || (st == State.Feint);
             var eyeColor = hunting ? new Color(1f, 0.15f, 0.1f) : new Color(1f, 0.95f, 0.8f);
-            float glow = hunting ? 6f : st == State.Investigate ? 3f : st == State.Ambush ? 0.15f : 1.5f;
+            float glow = hunting ? 6f : st == State.Investigate || st == State.Search ? 3f : st == State.Ambush ? 0.15f : 1.5f;
             foreach (var r in m_Eyes) Procedural.SetEmission(r, eyeColor, glow * (0.8f + 0.2f * Mathf.Sin(t * 13f)));
             m_EyeLight.color = eyeColor;
             m_EyeLight.intensity = hunting ? 1.4f : st == State.Ambush ? 0f : 0.5f;
@@ -152,6 +235,27 @@ namespace Senal
         {
             var cfg = Cfg;
             m_KillCooldown -= dt;
+            bool grace = Time.time < m_GraceUntil;
+            Director?.Tick(this, grace, dt);
+            bool retreating = CurrentState.Value == State.Retreat;
+
+            // Vista corta: si te ve, te persigue; si ya te perseguía, sabe exactamente dónde estás.
+            m_SightTimer -= dt;
+            if (!grace && !retreating && m_SightTimer <= 0f)
+            {
+                m_SightTimer = 0.2f;
+                var seen = Spot(gs);
+                if (seen != null)
+                {
+                    var st0 = CurrentState.Value;
+                    if (st0 == State.Chase && seen.OwnerClientId == m_ChaseTarget) { m_LastHeardPos = seen.transform.position; m_LastHeardTime = Time.time; }
+                    else if (st0 != State.Chase && st0 != State.Feint)
+                    {
+                        StartChase(seen.OwnerClientId, seen.transform.position, false);
+                        DebugText = $"vio a {seen.DisplayName}";
+                    }
+                }
+            }
 
             // Sirena: cada vez que la usan se acostumbra un poco más.
             if (gs.ActiveSiren.Value >= 0 && m_LastSirenSeen < 0)
@@ -193,7 +297,12 @@ namespace Senal
                 var guess = Blur(best.position, d);
                 var st = CurrentState.Value;
                 if (best.sourceClientId != m_ChaseTarget) { m_OtherNoisePos = guess; m_OtherNoiseTime = Time.time; }
-                if (best.kind == NoiseKind.Siren && m_IgnoreThisSiren)
+                if (retreating)
+                {
+                    // En el respiro sólo reacciona si alguien le hace ruido encima.
+                    if (validVictim && d < 5f && best.kind != NoiseKind.Siren) StartChase(best.sourceClientId, best.position, false);
+                }
+                else if (best.kind == NoiseKind.Siren && m_IgnoreThisSiren)
                 {
                     // Ya se acostumbró a la sirena: sigue en lo suyo.
                 }
@@ -240,6 +349,8 @@ namespace Senal
                             // Lo perdió: va al último lugar donde lo escuchó y se queda olfateando.
                             SetInvestigate(m_LastHeardPos);
                             m_LingerTimer = 4f;
+                            m_SearchAfterInvestigate = true; // después revisa los alrededores
+                            DebugText = "perdió el rastro";
                             break;
                         }
                         // A veces se aburre y se va: hacia otro ruido o a cualquier lado.
@@ -306,8 +417,30 @@ namespace Senal
                         }
                         m_LingerTimer -= dt;
                         speed = 0f;
-                        if (m_LingerTimer <= 0f) PickWander();
+                        if (m_LingerTimer <= 0f)
+                        {
+                            if (m_SearchAfterInvestigate) StartSearch(m_Goal, 9f, 2);
+                            else PickWander();
+                        }
                     }
+                    break;
+                case State.Search:
+                    speed = cfg.creatureInvestigateSpeed * 0.85f;
+                    if (Vector3.Distance(Flat(m_Goal), Flat(transform.position)) < 1.5f)
+                    {
+                        speed = 0f;
+                        m_LingerTimer -= dt;
+                        if (m_LingerTimer <= 0f)
+                        {
+                            if (m_SearchLeft > 0) NextSearchPoint();
+                            else PickWander();
+                        }
+                    }
+                    break;
+                case State.Retreat:
+                    speed = cfg.creatureInvestigateSpeed;
+                    if (Time.time > m_RetreatUntil) PickWander();
+                    else if (Vector3.Distance(Flat(m_Goal), Flat(transform.position)) < 1.5f) speed = 0f;
                     break;
                 case State.Pound:
                     // Move() se queda golpeando mientras la puerta siga cerrada.
@@ -380,6 +513,7 @@ namespace Senal
             m_HasGoal = true;
             m_LingerTimer = 3f;
             m_Arrived = false;
+            m_SearchAfterInvestigate = false;
             m_ChaseTarget = NoiseSystem.NoSource;
             CurrentState.Value = State.Investigate;
         }
@@ -424,6 +558,8 @@ namespace Senal
                 var next = m_Path[m_PathIndex];
                 if (!ZoneLayout.Walkable(next.x, next.y, doors))
                 {
+                    // Buscando o alejándose no golpea puertas: elige otro punto.
+                    if (CurrentState.Value == State.Search || CurrentState.Value == State.Retreat) { m_Goal = transform.position; return; }
                     // Puerta cerrada adelante: golpear.
                     if (CurrentState.Value != State.Pound) CurrentState.Value = State.Pound;
                     m_PoundTimer -= dt;

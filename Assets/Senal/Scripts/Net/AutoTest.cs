@@ -60,6 +60,21 @@ namespace Senal
             yield return new WaitForSeconds(0.5f);
             Check($"Barrido de radar ({GameState.RadarPings.Count - before} marca, energía {power:0.0} -> {gs.Power.Value:0.0})", GameState.RadarPings.Count > before && gs.Power.Value < power);
 
+            var cr = CreatureAI.Instance;
+            Check("La criatura tiene Director", cr != null && cr.Director != null);
+            if (cr != null)
+            {
+                var cpos = cr.transform.position;
+                cr.DirectorHint(ZoneLayout.CellCenter(ZoneLayout.Find('R')), 8f);
+                yield return new WaitForSeconds(1.5f);
+                Check($"Con una pista busca en la zona ({cr.CurrentState.Value}, se movió {Vector3.Distance(cpos, cr.transform.position):0.0} m)", cr.CurrentState.Value == CreatureAI.State.Search && Vector3.Distance(cpos, cr.transform.position) > 1f);
+                cr.DirectorRetreat(ZoneLayout.CellCenter(ZoneLayout.Find('M')), 3f);
+                yield return new WaitForSeconds(0.3f);
+                Check("El Director puede alejarla (respiro)", cr.CurrentState.Value == CreatureAI.State.Retreat);
+                yield return new WaitForSeconds(3.5f);
+                Check($"Termina el respiro y vuelve a deambular ({cr.CurrentState.Value})", cr.CurrentState.Value != CreatureAI.State.Retreat);
+            }
+
             // Dron
             var map = new System.Collections.Generic.List<MapBlip>();
             new DefaultMapSource().CollectBlips(map);

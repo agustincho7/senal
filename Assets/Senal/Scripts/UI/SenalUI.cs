@@ -336,6 +336,19 @@ namespace Senal
             {
                 var cell = ZoneLayout.WorldToCell(c.transform.position);
                 sb.AppendLine($"criatura: {c.CurrentState.Value} en celda {cell} · {c.DebugText}");
+                var d = c.Director;
+                if (d != null)
+                {
+                    string left = d.Relaxing ? $" ({d.PhaseEndsAt - Time.time:0}s)" : "";
+                    sb.AppendLine($"<b>Director</b>: {(d.Relaxing ? "RESPIRO" : "cazando")}{left} · nadie cerca hace {d.BoredFor:0}s");
+                    sb.AppendLine($"  última: {d.LastHint}");
+                    foreach (var kv in d.Menace)
+                    {
+                        var p = SenalPlayer.Find(kv.Key);
+                        int bars = Mathf.RoundToInt(kv.Value / SenalConfig.Get.menaceMax * 20f);
+                        sb.AppendLine($"  {(p != null ? p.DisplayName : kv.Key.ToString()),-14} {new string('|', bars)}{new string('.', 20 - bars)} {kv.Value:0}");
+                    }
+                }
             }
             sb.AppendLine("ruidos recientes:");
             foreach (var n in NoiseSystem.Recent)
@@ -343,8 +356,8 @@ namespace Senal
                 var src = n.sourceClientId != NoiseSystem.NoSource ? SenalPlayer.Find(n.sourceClientId) : null;
                 sb.AppendLine($"  {n.kind} vol {n.loudness:0.00} {(src != null ? src.DisplayName : "")}");
             }
-            Ui.Fill(new Rect(Ui.Width - 470, 50, 460, 300), new Color(0f, 0f, 0f, 0.7f));
-            GUI.Label(new Rect(Ui.Width - 460, 55, 440, 290), sb.ToString(), Ui.Tiny);
+            Ui.Fill(new Rect(Ui.Width - 470, 50, 460, 400), new Color(0f, 0f, 0f, 0.7f));
+            GUI.Label(new Rect(Ui.Width - 460, 55, 440, 390), sb.ToString(), Ui.Tiny);
         }
     }
 }
