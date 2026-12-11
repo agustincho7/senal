@@ -147,6 +147,23 @@ namespace Senal
         [Tooltip("Puntos que revisa al buscar en una zona.")]
         public int searchPoints = 4;
 
+        [Header("Mapa")]
+        [Tooltip("Contenedores en las zonas abiertas (las 'o' del mapa). Apagados mientras se prueba.")]
+        public bool containersEnabled = false;
+
+        [Header("Bots de campo (para probar solo; los maneja el host)")]
+        public int maxBots = 3;
+        [Tooltip("Cada cuánto un bot habla o hace ruido (segundos, al azar entre los dos).")]
+        public float botNoiseMinSeconds = 12f;
+        public float botNoiseMaxSeconds = 35f;
+        [Tooltip("Probabilidad de que un bot perseguido se meta en un armario cercano en vez de correr.")]
+        public float botHideChance = 0.55f;
+        [Tooltip("Probabilidad de que vuelva a su armario de siempre (para que la criatura aprenda el patrón).")]
+        public float botRepeatLockerChance = 0.6f;
+        [Tooltip("Qué tan bien aguanta la respiración (0 nunca, 1 siempre que la criatura está cerca).")]
+        public float botBreathSkill = 0.7f;
+        public float botPanicDistance = 9f;
+
         [Header("Armarios (escondites)")]
         [Tooltip("Segundos que se aguanta la respiración (Espacio adentro del armario).")]
         public float breathHoldSeconds = 6f;

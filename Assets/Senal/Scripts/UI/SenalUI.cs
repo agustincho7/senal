@@ -28,6 +28,7 @@ namespace Senal
                 (Inp.Down(KeyCode.Escape) || Inp.Down(KeyCode.Tab)))
                 MenuOpen = !MenuOpen;
             if (!connected) MenuOpen = false;
+            SpectatorCam.Ensure();
             if (Inp.Down(KeyCode.F3)) m_Debug = !m_Debug;
 
             bool wantCursor = !connected || MenuOpen || OperatorConsole.IsOpen;
@@ -57,7 +58,8 @@ namespace Senal
             }
             if (OperatorConsole.IsOpen) return;
 
-            DrawHud();
+            if (SpectatorCam.Active) SpectatorCam.DrawLabels();
+            else DrawHud();
             if (MenuOpen) DrawPauseMenu(net);
             if (m_Debug && net.IsHost) DrawDebug();
         }
@@ -173,7 +175,7 @@ namespace Senal
             {
                 string role = p.IsOperatorRole ? "OPERADOR" : "campo";
                 string state = gs != null && gs.IsNight && !p.Alive.Value ? " (muerto)" : "";
-                string host = p.OwnerClientId == Unity.Netcode.NetworkManager.ServerClientId ? " [host]" : "";
+                string host = p.IsBot ? " [bot]" : p.OwnerClientId == Unity.Netcode.NetworkManager.ServerClientId ? " [host]" : "";
                 GUILayout.Label($"· {p.DisplayName}{host} — {role}{state}", Ui.Label);
             }
 
@@ -185,6 +187,12 @@ namespace Senal
 
                 if (net.IsHost)
                 {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label($"Bots de campo: {BotManager.Count} (para probar solo)", Ui.Label, GUILayout.Width(330));
+                    if (GUILayout.Button("−", GUILayout.Width(40), GUILayout.Height(28))) BotManager.Remove();
+                    if (GUILayout.Button("+", GUILayout.Width(40), GUILayout.Height(28))) BotManager.Add();
+                    GUILayout.EndHorizontal();
+                    GUILayout.Label("Host: F4 cámara libre para mirar a la criatura y a los bots · F3 su cerebro", Ui.Tiny);
                     if (GUILayout.Button("EMPEZAR LA NOCHE", GUILayout.Height(40))) { gs.StartNightRpc(); MenuOpen = false; }
                 }
                 else GUILayout.Label("Esperando a que el host empiece la noche.", Ui.Label);

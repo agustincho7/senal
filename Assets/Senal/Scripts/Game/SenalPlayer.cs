@@ -20,7 +20,7 @@ namespace Senal
 
         public static SenalPlayer Find(ulong clientId)
         {
-            for (int i = 0; i < All.Count; i++) if (All[i].OwnerClientId == clientId) return All[i];
+            for (int i = 0; i < All.Count; i++) if (All[i].Id == clientId) return All[i];
             return null;
         }
 
@@ -28,6 +28,17 @@ namespace Senal
         public NetworkVariable<bool> Alive = new NetworkVariable<bool>(true);
         public NetworkVariable<int> CarriedPiece = new NetworkVariable<int>(-1);
         public NetworkVariable<bool> FlashlightOn = new NetworkVariable<bool>(true, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+        /// <summary>Bot de campo controlado por el host (para probar solo). Se fija antes de aparecer.</summary>
+        public NetworkVariable<bool> IsBotVar = new NetworkVariable<bool>(false);
+        public bool IsBot => IsBotVar.Value || m_BotLocal;
+        bool m_BotLocal;
+        /// <summary>Identidad del jugador: el id de cliente, o uno propio para los bots (que son del host).</summary>
+        public ulong Id => IsBot ? 1000UL + NetworkObjectId : OwnerClientId;
+        /// <summary>Es el jugador humano de esta computadora.</summary>
+        bool IsHuman => IsOwner && !IsBot;
+        /// <summary>Velocidad del empujón (la usan el dueño humano y el bot).</summary>
+        public Vector3 ShoveVelocity { get => m_ShoveVelocity; set => m_ShoveVelocity = value; }
+
         /// <summary>Armario donde está escondido (-1 ninguno). Lo decide el host.</summary>
         public NetworkVariable<int> HiddenIn = new NetworkVariable<int>(-1);
         public NetworkVariable<bool> HoldingBreath = new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
@@ -44,11 +55,11 @@ namespace Senal
             get
             {
                 var n = PlayerName.Value.ToString();
-                return string.IsNullOrWhiteSpace(n) ? $"Jugador {OwnerClientId}" : n;
+                return string.IsNullOrWhiteSpace(n) ? $"Jugador {Id}" : n;
             }
         }
 
-        public bool IsOperatorRole => GameState.Instance != null && GameState.Instance.OperatorId.Value == OwnerClientId;
+        public bool IsOperatorRole => GameState.Instance != null && GameState.Instance.OperatorId.Value == Id;
         public Transform Head => m_Head;
         public Interactable Focus { get; private set; }
 
@@ -62,14 +73,14 @@ namespace Senal
             if (IsOperatorRole) return false;
             // Susto de un fantasma cerca
             if (Time.time < GameState.GhostFlickerUntil && Vector3.Distance(GameState.GhostFlickerPos, transform.position) < Cfg.ghostFlickerRange)
-                return Mathf.PerlinNoise(Time.time * 14f, OwnerClientId * 1.7f) < 0.5f;
+                return Mathf.PerlinNoise(Time.time * 14f, Id * 1.7f) < 0.5f;
             var c = CreatureAI.Instance;
             if (c == null) return false;
             float d = Vector3.Distance(c.transform.position, transform.position);
             float k = 1f - d / Cfg.flashlightFlickerRange;
             if (k <= 0f) return false;
             // Ruido determinista por tiempo: apagones cortos e irregulares.
-            float n = Mathf.PerlinNoise(Time.time * 9f, OwnerClientId * 3.1f);
+            float n = Mathf.PerlinNoise(Time.time * 9f, Id * 3.1f);
             return n < k * 0.55f;
         }
         GameObject m_Body, m_CarryVisual;
@@ -111,11 +122,12 @@ namespace Senal
 
         public override void OnNetworkSpawn()
         {
+            if (BotManager.SpawningBot && IsServer) m_BotLocal = true;
             All.Add(this);
             foreach (var r in m_Body.GetComponentsInChildren<Renderer>())
-                if (r.name == "Capsula") r.sharedMaterial = Procedural.Mat(Procedural.PlayerColor(OwnerClientId));
+                if (r.name == "Capsula") r.sharedMaterial = Procedural.Mat(Procedural.PlayerColor(Id));
 
-            if (IsOwner)
+            if (IsHuman)
             {
                 Local = this;
                 PlayerName.Value = new FixedString32Bytes(Truncate(SenalNet.LocalPlayerName, 28));
@@ -159,6 +171,7 @@ namespace Senal
         [Rpc(SendTo.Owner)]
         public void FlashlightOffOwnerRpc()
         {
+            if (IsBot) { FlashlightOn.Value = false; return; }
             FlashlightOn.Value = false;
             GameState.Announcements.Add(("¡Alguien te apagó la linterna! (F para prenderla)", Time.time));
         }
@@ -204,12 +217,17 @@ namespace Senal
             bool localAlive = Local == null || Local.Alive.Value;
 
             // Los muertos no se ven (salvo para otros muertos, como fantasmas).
-            if (!IsOwner) m_Body.SetActive((alive && HiddenIn.Value < 0) || !localAlive);
+            if (!IsHuman) m_Body.SetActive((alive && HiddenIn.Value < 0) || !localAlive);
             m_Flashlight.enabled = FlashlightOn.Value && alive && HiddenIn.Value < 0 && !FlickerOff();
             m_CarryVisual.SetActive(alive && CarriedPiece.Value >= 0);
-            if (!IsOwner) m_Head.localRotation = Quaternion.Euler(LookPitch.Value, 0f, 0f);
+            if (!IsHuman) m_Head.localRotation = Quaternion.Euler(LookPitch.Value, 0f, 0f);
 
-            if (IsOwner) OwnerUpdate(alive);
+            if (IsHuman) OwnerUpdate(alive);
+            else if (IsBot && IsServer && !alive)
+            {
+                // Bot fantasma: queda quieto donde murió.
+                if (m_Cc.enabled) m_Cc.enabled = false;
+            }
         }
 
         void OwnerUpdate(bool alive)
@@ -220,7 +238,7 @@ namespace Senal
                 m_NeedsLobbyTeleport = false;
                 DoTeleport(GameState.LobbySpot(All.IndexOf(this)), 180f);
             }
-            bool input = !UiBlocksInput;
+            bool input = !UiBlocksInput && !SpectatorCam.Active;
 
             bool hidden = alive && HiddenIn.Value >= 0;
             if (hidden && m_LastHidden != HiddenIn.Value) m_HideYawBase = ZoneLayout.LockerYaw(HiddenIn.Value);
@@ -353,8 +371,8 @@ namespace Senal
             // Troleo: Q empuja, X apaga la linterna ajena, T tira un petardo.
             if (input && gs != null && gs.IsNight && !IsOperatorRole)
             {
-                if (Inp.Down(KeyCode.Q)) { var t = TeammateInFront(Cfg.shoveRange); if (t != null) gs.ShoveRpc(t.OwnerClientId); }
-                if (Inp.Down(KeyCode.X)) { var t = TeammateInFront(Cfg.flashlightSnatchRange); if (t != null) gs.SnatchFlashlightRpc(t.OwnerClientId); }
+                if (Inp.Down(KeyCode.Q)) { var t = TeammateInFront(Cfg.shoveRange); if (t != null) gs.ShoveRpc(t.Id); }
+                if (Inp.Down(KeyCode.X)) { var t = TeammateInFront(Cfg.flashlightSnatchRange); if (t != null) gs.SnatchFlashlightRpc(t.Id); }
                 if (Inp.Down(KeyCode.T) && Firecrackers.Value > 0) gs.ThrowFirecrackerRpc(m_Head.position, m_Head.forward);
             }
         }

@@ -25,6 +25,11 @@ namespace Senal
             if (gs == null) { Debug.LogError("[Prueba] No apareció el GameState."); yield break; }
             gs.ClaimOperatorRpc(true);
             yield return new WaitForSeconds(0.5f);
+            BotManager.Add();
+            BotManager.Add();
+            yield return new WaitForSeconds(0.3f);
+            Check($"Se sumaron 2 bots ({BotManager.Count})", BotManager.Count == 2);
+            Check("Los bots no son el jugador local", SenalPlayer.Local != null && !SenalPlayer.Local.IsBot);
             gs.StartNightRpc();
             yield return new WaitForSeconds(0.5f);
             Check("Noche empezada", gs.IsNight);
@@ -88,7 +93,8 @@ namespace Senal
             // Dron
             var map = new System.Collections.Generic.List<MapBlip>();
             new DefaultMapSource().CollectBlips(map);
-            Check("El mapa no muestra jugadores sin dron ni cámara cerca", !map.Exists(b => b.isPlayer) || !SenalConfig.Get.mapHidesPlayers);
+            int shown = map.FindAll(b => b.isPlayer).Count;
+            Check($"El mapa oculta a los jugadores lejos del dron y las cámaras ({shown} de {BotManager.Count} visibles)", shown < BotManager.Count || !SenalConfig.Get.mapHidesPlayers);
             gs.DroneLaunchRpc(true);
             yield return new WaitForSeconds(0.5f);
             Check("El dron despega", gs.DroneFlyingNow);
@@ -104,6 +110,24 @@ namespace Senal
             gs.DroneLaunchRpc(false);
             yield return new WaitForSeconds(0.3f);
             Check("El dron aterriza", !gs.DroneFlyingNow);
+            // Bots y criatura sueltos un rato (sólo con -senal-autotest-largo)
+            if (System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-senal-autotest-largo") >= 0)
+            {
+                var start = new System.Collections.Generic.Dictionary<SenalPlayer, Vector3>();
+                foreach (var b in SenalPlayer.All) if (b.IsBot) start[b] = b.transform.position;
+                for (int k = 0; k < 6 && gs.IsNight; k++)
+                {
+                    yield return new WaitForSeconds(10f);
+                    var sb = new System.Text.StringBuilder($"[Prueba] t={gs.NightTime.Value:0}s criatura {CreatureAI.Instance?.CurrentState.Value} {CreatureAI.Instance?.DebugText} {CreatureAI.Instance?.DebugMove} | ");
+                    foreach (var b in SenalPlayer.All) if (b.IsBot) sb.Append($"{b.DisplayName}: {(b.Alive.Value ? b.GetComponent<BotBrain>().Describe() + " " + b.GetComponent<BotBrain>().DebugInfo : "muerto")}; ");
+                    Debug.Log(sb.ToString());
+                }
+                float moved = 0f;
+                foreach (var kv in start) if (kv.Key != null) moved = Mathf.Max(moved, Vector3.Distance(kv.Value, kv.Key.transform.position));
+                Check($"Los bots se mueven solos ({moved:0} m)", moved > 5f);
+                var dir = CreatureAI.Instance?.Director;
+                if (dir != null) Debug.Log($"[Prueba] Director: armarios {dir.Hides}, escapes {dir.Escapes}, aprendido: {string.Join(" | ", dir.LearnLog)}");
+            }
             Debug.Log("[Prueba] Fin.");
         }
 

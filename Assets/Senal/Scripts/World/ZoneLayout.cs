@@ -63,7 +63,8 @@ namespace Senal
         public static char Cell(int x, int y)
         {
             if (x < 0 || y < 0 || x >= Width || y >= Height) return '#';
-            return Map[y][x];
+            char c = Map[y][x];
+            return c == 'o' && !SenalConfig.Get.containersEnabled ? '.' : c;
         }
 
         public static bool IsWall(int x, int y) => Cell(x, y) == '#';
@@ -114,6 +115,7 @@ namespace Senal
         public static List<Vector2Int> FindAll(char c)
         {
             var list = new List<Vector2Int>();
+            if (c == 'o' && !SenalConfig.Get.containersEnabled) return list;
             for (int y = 0; y < Height; y++)
                 for (int x = 0; x < Width; x++)
                     if (Map[y][x] == c) list.Add(new Vector2Int(x, y));

@@ -345,39 +345,43 @@ namespace Senal
         }
 
         [Rpc(SendTo.Server)]
-        public void EnterLockerRpc(int i, RpcParams p = default)
+        public void EnterLockerRpc(int i, RpcParams p = default) => EnterLocker(FieldPlayer(p), i);
+
+        public void EnterLocker(SenalPlayer me, int i)
         {
-            var me = FieldPlayer(p);
+            if (me == null || !IsNight || !me.Alive.Value || me.IsOperatorRole) return;
             if (me == null || i < 0 || i >= ZoneLayout.Lockers.Count || me.HiddenIn.Value >= 0) return;
             if (Vector3.Distance(Flat(me.transform.position), ZoneLayout.LockerFront(i)) > 2.6f) return;
             if (LockerOccupant(i) != null) { AnnounceTo(me, "Ese armario está ocupado."); return; }
             me.HiddenIn.Value = i;
             me.TeleportOwnerRpc(ZoneLayout.LockerPos(i), ZoneLayout.LockerYaw(i));
             PlayLockerRpc(i);
-            NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.OwnerClientId);
+            NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.Id);
             var c = CreatureAI.Instance;
             if (c != null) c.OnPlayerHid(me, i);
         }
 
         [Rpc(SendTo.Server)]
-        public void ExitLockerRpc(RpcParams p = default)
+        public void ExitLockerRpc(RpcParams p = default) => ExitLocker(SenalPlayer.Find(p.Receive.SenderClientId));
+
+        public void ExitLocker(SenalPlayer me)
         {
-            var me = SenalPlayer.Find(p.Receive.SenderClientId);
             if (me == null || me.HiddenIn.Value < 0) return;
             int i = me.HiddenIn.Value;
             me.HiddenIn.Value = -1;
             me.TeleportOwnerRpc(ZoneLayout.LockerFront(i), ZoneLayout.LockerYaw(i));
             PlayLockerRpc(i);
-            NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.OwnerClientId);
+            NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.Id);
         }
 
         /// <summary>Se le acabó el aire adentro del armario.</summary>
         [Rpc(SendTo.Server)]
-        public void GaspRpc(RpcParams p = default)
+        public void GaspRpc(RpcParams p = default) => Gasp(SenalPlayer.Find(p.Receive.SenderClientId));
+
+        public void Gasp(SenalPlayer me)
         {
-            var me = SenalPlayer.Find(p.Receive.SenderClientId);
             if (me == null || !me.Alive.Value || me.HiddenIn.Value < 0) return;
-            NoiseSystem.Emit(ZoneLayout.LockerFront(me.HiddenIn.Value), Cfg.gaspNoise, NoiseKind.Voice, me.OwnerClientId);
+            NoiseSystem.Emit(ZoneLayout.LockerFront(me.HiddenIn.Value), Cfg.gaspNoise, NoiseKind.Voice, me.Id);
             PlayGaspRpc(me.transform.position + Vector3.up * 1.5f);
         }
 
@@ -393,7 +397,10 @@ namespace Senal
             WorldBuilder.PlayOneShot3D(Procedural.GaspClip, pos, 1f);
         }
 
-        void AnnounceTo(SenalPlayer p, string text) => AnnounceLocalRpc(text, RpcTarget.Single(p.OwnerClientId, RpcTargetUse.Temp));
+        void AnnounceTo(SenalPlayer p, string text)
+        {
+            if (!p.IsBot) AnnounceLocalRpc(text, RpcTarget.Single(p.OwnerClientId, RpcTargetUse.Temp));
+        }
 
         [Rpc(SendTo.SpecifiedInParams)]
         void AnnounceLocalRpc(string text, RpcParams p = default)
@@ -515,10 +522,10 @@ namespace Senal
             var other = SenalPlayer.Find(target);
             if (me == null || other == null || other == me || !other.Alive.Value || other.IsOperatorRole) return;
             if (Vector3.Distance(me.transform.position, other.transform.position) > Cfg.shoveRange + 1f) return;
-            if (!Ready(m_ShoveReady, me.OwnerClientId, Cfg.shoveCooldown)) return;
+            if (!Ready(m_ShoveReady, me.Id, Cfg.shoveCooldown)) return;
             var dir = other.transform.position - me.transform.position; dir.y = 0f;
             other.ShoveOwnerRpc(dir.normalized * Cfg.shoveForce);
-            NoiseSystem.Emit(other.transform.position, Cfg.shoveNoise, NoiseKind.Bang, other.OwnerClientId);
+            NoiseSystem.Emit(other.transform.position, Cfg.shoveNoise, NoiseKind.Bang, other.Id);
             PlayBangRpc(other.transform.position + Vector3.up, 0.35f);
         }
 
@@ -529,7 +536,7 @@ namespace Senal
             var other = SenalPlayer.Find(target);
             if (me == null || other == null || other == me || !other.Alive.Value) return;
             if (Vector3.Distance(me.transform.position, other.transform.position) > Cfg.flashlightSnatchRange + 1f) return;
-            if (!Ready(m_SnatchReady, me.OwnerClientId, Cfg.flashlightSnatchCooldown)) return;
+            if (!Ready(m_SnatchReady, me.Id, Cfg.flashlightSnatchCooldown)) return;
             other.FlashlightOffOwnerRpc();
         }
 
@@ -559,7 +566,7 @@ namespace Senal
         SenalPlayer Ghost(RpcParams p)
         {
             var pl = SenalPlayer.Find(p.Receive.SenderClientId);
-            return pl != null && IsNight && !pl.Alive.Value && !pl.IsOperatorRole && Ready(m_GhostReady, pl.OwnerClientId, Cfg.ghostCooldown) ? pl : null;
+            return pl != null && IsNight && !pl.Alive.Value && !pl.IsOperatorRole && Ready(m_GhostReady, pl.Id, Cfg.ghostCooldown) ? pl : null;
         }
 
         /// <summary>E de fantasma: las linternas y reflectores cerca parpadean.</summary>
@@ -609,36 +616,39 @@ namespace Senal
 
         // ================= RPCs de los de campo =================
         [Rpc(SendTo.Server)]
-        public void PickupRpc(int piece, RpcParams p = default)
+        public void PickupRpc(int piece, RpcParams p = default) => Pickup(SenalPlayer.Find(p.Receive.SenderClientId), piece);
+
+        public void Pickup(SenalPlayer player, int piece)
         {
             if (!IsNight || piece < 0 || piece >= Pieces.Count) return;
-            var player = SenalPlayer.Find(p.Receive.SenderClientId);
             if (player == null || !player.Alive.Value || player.IsOperatorRole || player.CarriedPiece.Value >= 0) return;
             var ps = Pieces[piece];
             if (ps.state != PieceState.OnGround || !IsRevealed(piece)) return;
             if (Vector3.Distance(player.transform.position, ps.position) > Cfg.interactDistance + 1.5f) return;
             ps.state = PieceState.Carried;
-            ps.carrier = player.OwnerClientId;
+            ps.carrier = player.Id;
             Pieces[piece] = ps;
             player.CarriedPiece.Value = piece;
         }
 
         [Rpc(SendTo.Server)]
-        public void DeliverRpc(RpcParams p = default)
+        public void DeliverRpc(RpcParams p = default) => Deliver(SenalPlayer.Find(p.Receive.SenderClientId));
+
+        public void Deliver(SenalPlayer player)
         {
             if (!IsNight) return;
-            var player = SenalPlayer.Find(p.Receive.SenderClientId);
             if (player == null || !player.Alive.Value || player.CarriedPiece.Value < 0) return;
             var antenna = ZoneLayout.CellCenter(ZoneLayout.Find('A'));
             if (Vector3.Distance(player.transform.position, antenna) > Cfg.interactDistance + 3f) return;
             if (NeedsOperator.Value)
             {
                 if (HasPending) return; // ya hay alguien esperando el código
-                PendingCarrier.Value = player.OwnerClientId;
+                PendingCarrier.Value = player.Id;
                 PendingUntil.Value = NightTime.Value + Cfg.codeTimeout;
                 m_PendingCode = m_Rng.Next(100, 1000);
-                ShowCodeRpc(player.OwnerClientId, m_PendingCode);
-                Announce($"{player.DisplayName} está en la antena: dictale el código al Operador por radio.", false);
+                ShowCodeRpc(player.Id, m_PendingCode);
+                if (player.IsBot) Announce($"{player.DisplayName} por radio: \"Estoy en la antena, el código es {m_PendingCode}\"", true);
+                else Announce($"{player.DisplayName} está en la antena: dictale el código al Operador por radio.", false);
                 return;
             }
             CompleteDelivery(player);
@@ -663,7 +673,7 @@ namespace Senal
         {
             var player = SenalPlayer.Find(p.Receive.SenderClientId);
             if (player == null || !player.Alive.Value) return;
-            NoiseSystem.Emit(player.transform.position, Cfg.screamTestNoise, NoiseKind.Test, player.OwnerClientId);
+            NoiseSystem.Emit(player.transform.position, Cfg.screamTestNoise, NoiseKind.Test, player.Id);
         }
 
         // ================= RPCs a todos =================
@@ -814,10 +824,10 @@ namespace Senal
             if (!IsServer || !player.Alive.Value) return;
             player.Alive.Value = false;
             player.HiddenIn.Value = -1;
-            DropCarried(player.OwnerClientId, player.transform.position);
+            DropCarried(player.Id, player.transform.position);
             player.CarriedPiece.Value = -1;
             Announce($"{player.DisplayName} {cause}", false);
-            SenalEvents.RaiseKilled(player.OwnerClientId);
+            SenalEvents.RaiseKilled(player.Id);
         }
 
         void DropCarried(ulong clientId, Vector3 at)
@@ -907,7 +917,7 @@ namespace Senal
             int explorers = 0, alive = 0;
             foreach (var pl in SenalPlayer.All)
             {
-                ulong id = pl.OwnerClientId;
+                ulong id = pl.Id;
                 var pos = pl.transform.position;
                 if (!pl.IsOperatorRole)
                 {

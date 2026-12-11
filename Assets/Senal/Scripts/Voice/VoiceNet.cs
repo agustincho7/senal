@@ -217,14 +217,14 @@ namespace Senal
                 {
                     s_JamNoiseTimer = Time.time + 0.5f;
                     foreach (var p in SenalPlayer.All)
-                        if (p.Alive.Value && !p.IsOperatorRole) NoiseSystem.Emit(p.transform.position, cfg.radioJamNoise, NoiseKind.RadioSpeaker, p.OwnerClientId);
+                        if (p.Alive.Value && !p.IsOperatorRole) NoiseSystem.Emit(p.transform.position, cfg.radioJamNoise, NoiseKind.RadioSpeaker, p.Id);
                 }
                 if (radio && !ghost)
                 {
                     foreach (var p in SenalPlayer.All)
                     {
                         if (p == speaker || !p.Alive.Value || p.IsOperatorRole) continue;
-                        NoiseSystem.Emit(p.transform.position, loud * cfg.radioSpeakerNoiseFactor, NoiseKind.RadioSpeaker, p.OwnerClientId);
+                        NoiseSystem.Emit(p.transform.position, loud * cfg.radioSpeakerNoiseFactor, NoiseKind.RadioSpeaker, p.Id);
                     }
                 }
             }

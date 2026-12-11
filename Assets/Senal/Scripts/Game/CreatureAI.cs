@@ -20,7 +20,9 @@ namespace Senal
         float m_CheckTimer, m_BreathCheckTimer, m_FavoriteReadyAt, m_DecoyReadyAt;
         bool m_ResumeSearch, m_CheckUrgent, m_ForceAmbush;
         Vector3 m_PrevHeardPos;
+        float m_LastSpeed;
         public int SearchLeft => m_Queue.Count;
+        public string DebugMove => $"celda {ZoneLayout.WorldToCell(transform.position)} meta {ZoneLayout.WorldToCell(m_Goal)} camino {m_Path.Count}/{m_PathIndex} estado {CurrentState.Value} vel {m_LastSpeed:0.0}";
         public string SearchInfo { get; private set; } = "";
         bool Knows(CreatureDirector.Skill s) => Director != null && Director.Knows(s);
 
@@ -43,7 +45,7 @@ namespace Senal
             if (d > Cfg.seeEnterLockerRange || gs == null || !LineOfSight(me, front, gs.DoorsClosed.Value)) return;
             var to = (front - me).normalized;
             bool looking = Vector3.Angle(transform.forward, to) < Cfg.creatureSightAngle * 0.5f;
-            if (IsChasing(p.OwnerClientId) || d < SightRange(p) * 1.5f || (looking && d < Cfg.creatureFlashlightSightRange))
+            if (IsChasing(p.Id) || d < SightRange(p) * 1.5f || (looking && d < Cfg.creatureFlashlightSightRange))
             {
                 CheckLocker(locker, false, true);
                 DebugText = $"vio a {p.DisplayName} meterse en el armario {locker + 1}";
@@ -386,10 +388,10 @@ namespace Senal
                 if (seen != null)
                 {
                     var st0 = CurrentState.Value;
-                    if (st0 == State.Chase && seen.OwnerClientId == m_ChaseTarget) SetHeard(seen.transform.position);
+                    if (st0 == State.Chase && seen.Id == m_ChaseTarget) SetHeard(seen.transform.position);
                     else if (st0 != State.Chase && st0 != State.Feint)
                     {
-                        StartChase(seen.OwnerClientId, seen.transform.position, false);
+                        StartChase(seen.Id, seen.transform.position, false);
                         DebugText = $"vio a {seen.DisplayName}";
                     }
                 }
@@ -667,6 +669,7 @@ namespace Senal
             }
 
             // 3) Moverse por la grilla
+            m_LastSpeed = speed;
             if (m_HasGoal) Move(gs, speed, dt);
 
             // 4) Atrapar

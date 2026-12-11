@@ -159,7 +159,7 @@ namespace Senal
                 blips.Add(new MapBlip
                 {
                     worldPosition = pl.transform.position,
-                    color = pl.Alive.Value ? Procedural.PlayerColor(pl.OwnerClientId) : new Color(0.4f, 0.4f, 0.4f),
+                    color = pl.Alive.Value ? Procedural.PlayerColor(pl.Id) : new Color(0.4f, 0.4f, 0.4f),
                     label = pl.Alive.Value ? (pl.CarriedPiece.Value >= 0 ? pl.DisplayName + " +pieza" : pl.DisplayName) : pl.DisplayName + " (sin señal)",
                     isPlayer = true
                 });

@@ -38,7 +38,7 @@ namespace Senal
                     string count = $"({gs.Delivered.Value}/{gs.PiecesTotal.Value})";
                     if (gs.HasPending)
                     {
-                        if (gs.PendingCarrier.Value != p.OwnerClientId) return $"Antena {count}: alguien está esperando el código";
+                        if (gs.PendingCarrier.Value != p.Id) return $"Antena {count}: alguien está esperando el código";
                         return GameState.LocalCode >= 0 ? $"Código: {GameState.LocalCode}. Dictáselo al Operador por radio (V)" : "Esperando el código...";
                     }
                     return p.CarriedPiece.Value >= 0 ? $"[E] Conectar la pieza a la antena {count}" : $"Antena {count}";

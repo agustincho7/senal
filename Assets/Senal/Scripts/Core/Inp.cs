@@ -40,6 +40,7 @@ namespace Senal
                 case KeyCode.Alpha2: return Key.Digit2;
                 case KeyCode.Alpha3: return Key.Digit3;
                 case KeyCode.F3: return Key.F3;
+                case KeyCode.F4: return Key.F4;
                 default: return Key.None;
             }
         }

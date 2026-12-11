@@ -130,16 +130,16 @@ namespace Senal
 
             foreach (var p in SenalPlayer.All)
             {
-                if (!p.Alive.Value || p.IsOperatorRole) { Menace.Remove(p.OwnerClientId); continue; }
+                if (!p.Alive.Value || p.IsOperatorRole) { Menace.Remove(p.Id); continue; }
                 float d = Vector3.Distance(Flat(p.transform.position), cpos);
                 if (d < cfg.presenceRange) anyNear = true;
-                Menace.TryGetValue(p.OwnerClientId, out float m);
+                Menace.TryGetValue(p.Id, out float m);
                 float gain = 0f;
-                if (c.IsChasing(p.OwnerClientId)) gain += cfg.menaceChasePerSecond;
+                if (c.IsChasing(p.Id)) gain += cfg.menaceChasePerSecond;
                 gain += cfg.menaceProximityPerSecond * Mathf.Clamp01(1f - d / cfg.menaceProximityRange);
                 m = gain > 0f ? m + gain * dt : m - cfg.menaceDecayPerSecond * dt;
                 m = Mathf.Clamp(m, 0f, cfg.menaceMax);
-                Menace[p.OwnerClientId] = m;
+                Menace[p.Id] = m;
                 maxMenace = Mathf.Max(maxMenace, m);
             }
             if (anyNear) m_LastPresence = Time.time;
@@ -175,9 +175,10 @@ namespace Senal
 
             // Pistas: sólo si anda sin rumbo, y más seguido si hace mucho que nadie la ve.
             bool bored = BoredFor > cfg.boredSeconds;
-            if (Time.time < m_NextHint && !bored) return;
-            if (!c.WantsHint) return;
-            m_NextHint = Time.time + cfg.hintIntervalSeconds * (0.75f + 0.5f * (float)m_Rng.NextDouble());
+            if (Time.time < m_NextHint) return;
+            // Aburrida (nadie cerca hace rato): corta la búsqueda que esté haciendo y la acerca.
+            if (!c.WantsHint && !(bored && c.CurrentState.Value == CreatureAI.State.Search)) return;
+            m_NextHint = Time.time + cfg.hintIntervalSeconds * (bored ? 0.5f : 1f) * (0.75f + 0.5f * (float)m_Rng.NextDouble());
 
             var target = PickTarget();
             if (target == null) return;
@@ -190,8 +191,8 @@ namespace Senal
             var cell = ZoneLayout.WorldToCell(center);
             if (!ZoneLayout.Walkable(cell.x, cell.y, 0)) cell = ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(target.transform.position), Mathf.CeilToInt(radius / ZoneLayout.CellSize), m_Rng);
             center = ZoneLayout.CellCenter(cell);
-            if (target.OwnerClientId == m_LastTarget) m_TargetStreak++; else m_TargetStreak = 0;
-            m_LastTarget = target.OwnerClientId;
+            if (target.Id == m_LastTarget) m_TargetStreak++; else m_TargetStreak = 0;
+            m_LastTarget = target.Id;
             LastHintCenter = center;
             LastHintRadius = radius;
             LastHint = $"pista: zona de {target.DisplayName} (radio {radius:0} m{(bored ? ", aburrida" : "")})";
@@ -207,7 +208,7 @@ namespace Senal
             {
                 if (!p.Alive.Value || p.IsOperatorRole || !ZoneLayout.InZone(p.transform.position)) continue;
                 float score = (float)m_Rng.NextDouble() * 0.8f;
-                if (m_LastNoise.TryGetValue(p.OwnerClientId, out float t))
+                if (m_LastNoise.TryGetValue(p.Id, out float t))
                     score += cfg.hintPreferNoise * Mathf.Clamp01(1f - (Time.time - t) / 20f);
                 float nearest = 30f;
                 foreach (var o in SenalPlayer.All)
@@ -216,9 +217,9 @@ namespace Senal
                     nearest = Mathf.Min(nearest, Vector3.Distance(o.transform.position, p.transform.position));
                 }
                 score += cfg.hintPreferAlone * Mathf.Clamp01(nearest / 20f);
-                Menace.TryGetValue(p.OwnerClientId, out float m);
+                Menace.TryGetValue(p.Id, out float m);
                 score -= cfg.hintAvoidMenace * m / cfg.menaceMax;
-                if (p.OwnerClientId == m_LastTarget) score -= cfg.hintRepeatPenalty * (1 + m_TargetStreak);
+                if (p.Id == m_LastTarget) score -= cfg.hintRepeatPenalty * (1 + m_TargetStreak);
                 if (score > bestScore) { bestScore = score; best = p; }
             }
             return best;
