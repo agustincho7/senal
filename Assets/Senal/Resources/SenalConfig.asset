@@ -1,0 +1,54 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2d0593b8d70905447bf69c1669e38ec9, type: 3}
+  m_Name: SenalConfig
+  m_EditorClassIdentifier: Assembly-CSharp::Senal.SenalConfig
+  walkSpeed: 3.2
+  sprintSpeed: 5.8
+  mouseSensitivity: 2
+  interactDistance: 2.8
+  fogDensityExplorer: 0.1
+  fogDensityOperator: 0.03
+  fogColor: {r: 0.07, g: 0.08, b: 0.09, a: 1}
+  flashlightRange: 16
+  flashlightAngle: 55
+  radioDelaySeconds: 1
+  proximityVoiceRange: 22
+  voiceActivationThreshold: 0.015
+  radioInterferenceRange: 14
+  creatureWanderSpeed: 1.8
+  creatureInvestigateSpeed: 3.4
+  creatureChaseSpeed: 5
+  hearingRange: 40
+  hearingThreshold: 0.07
+  chaseStartDistance: 14
+  chaseMemorySeconds: 3.5
+  killDistance: 1.3
+  micLoudnessGain: 4
+  radioSpeakerNoiseFactor: 0.5
+  sprintNoise: 0.3
+  doorSlamNoise: 0.6
+  sirenNoise: 4
+  sirenDuration: 6
+  screamTestNoise: 1
+  maxPower: 100
+  startPower: 70
+  generatorChargePerSecond: 7
+  drainBasePerSecond: 0.3
+  drainLightsPerSecond: 1.4
+  doorCost: 4
+  sirenCost: 15
+  doorCooldown: 2.5
+  firstFuseDelay: 60
+  fuseMinInterval: 45
+  fuseMaxInterval: 100
+  pieceCount: 4

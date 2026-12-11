@@ -18,7 +18,7 @@ ver si da risa.
 
 ## 1. Requisitos
 
-- **Unity 6** (cualquier `6000.x`). Netcode quedó fijado en la versión 2.13.3, que pide 6000.0 o más nuevo.
+- **Unity 6000.7** (probado con `6000.7.0f1`). Unity 6000.7 sube solo Netcode for GameObjects a la **3.2.1** (y trae Netcode for Entities como dependencia); el proyecto compila y conecta con esa versión.
 - **Git instalado** y en el PATH (Unity baja Steamworks.NET desde GitHub).
 - Para jugar por Steam: **Steam abierto**, una cuenta por persona.
 - Un micrófono (sin micrófono también se puede probar: la tecla **G** hace un "grito" de prueba).
@@ -180,6 +180,12 @@ Para la voz no usé la API de voz de Steam, como decía el doc, porque no funcio
 modo local. Si después conviene, se cambia el códec en `Voice/` sin tocar el resto.
 
 ## 8. Lo que NO está verificado
+
+**Verificado el 11/12/2026 con Unity 6000.7.0f1 en Windows:** los paquetes se resuelven
+(Steamworks.NET 2025.165.0 baja bien), todo compila sin errores, `SenalSetup` arma
+prefabs, escena y ajustes, el build de Windows sale bien, y un host local más un cliente
+(`-senal-host` y `-senal-join 127.0.0.1`) se conectan sin excepciones. Lo que sigue en esta
+lista (jugabilidad, voz, Steam) todavía hay que probarlo a mano.
 
 1. **Nunca se abrió en Unity.** Los scripts del juego compilan contra Unity
    (referencias de 2021.3), contra el código real de Steamworks.NET y contra una copia

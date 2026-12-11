@@ -264,7 +264,7 @@ namespace Senal
             RenderSettings.fogColor = SenalConfig.Get.fogColor;
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
             RenderSettings.skybox = null;
-            foreach (var l in FindObjectsByType<Light>(FindObjectsSortMode.None))
+            foreach (var l in FindObjectsByType<Light>())
                 if (l.type == LightType.Directional) { m_Moon = l; break; }
             if (m_Moon == null)
             {
