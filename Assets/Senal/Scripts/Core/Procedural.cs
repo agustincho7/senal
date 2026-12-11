@@ -162,6 +162,24 @@ namespace Senal
             return (thump * env + scrape) * 0.9f;
         }));
 
+        static AudioClip s_Scratch;
+        /// <summary>Uñas rascando metal: raspones cortos e irregulares.</summary>
+        public static AudioClip ScratchClip => s_Scratch != null ? s_Scratch : (s_Scratch = MakeScratch());
+        static AudioClip MakeScratch()
+        {
+            var rng = new System.Random(21);
+            float lp = 0f;
+            return Make("rasguño", 0.7f, (i, t) =>
+            {
+                float n = (float)rng.NextDouble() * 2f - 1f;
+                lp += (n - lp) * 0.6f;
+                float stroke = Mathf.Repeat(t, 0.23f) / 0.23f;
+                float env = Mathf.Sin(stroke * Mathf.PI) * (0.6f + 0.4f * Mathf.Sin(t * 9f));
+                float squeal = Mathf.Sin(t * (1300f + 400f * stroke) * Mathf.PI * 2f) * 0.18f;
+                return (lp * 0.8f + squeal) * env;
+            });
+        }
+
         static AudioClip s_Gasp;
         /// <summary>Jadeo: aire soltado de golpe.</summary>
         public static AudioClip GaspClip => s_Gasp != null ? s_Gasp : (s_Gasp = MakeGasp());

@@ -23,6 +23,8 @@ namespace Senal
         readonly Dictionary<int, Renderer> m_FuseSwitches = new Dictionary<int, Renderer>();
         Light m_AntennaLight;
         Light[] m_BunkerLights;
+        readonly Transform[] m_Hatches = new Transform[2];
+        Material m_MonitorMat;
         AudioSource m_GeneratorHum;
         Transform m_Crank;
         Renderer m_RadioLamp, m_PowerLamp;
@@ -83,6 +85,9 @@ namespace Senal
             m_LockerDoorRenderers.Clear();
             for (int i = 0; i < ZoneLayout.Lockers.Count; i++)
             {
+                var kind = ZoneLayout.LockerKind(i);
+                if (kind == ZoneLayout.HideKind.Table) { BuildTable(root, i); continue; }
+                if (kind == ZoneLayout.HideKind.Vent) { BuildVent(root, i); continue; }
                 var lr = new GameObject("Armario" + (i + 1)).transform;
                 lr.SetParent(root, false);
                 lr.position = ZoneLayout.LockerPos(i);
@@ -212,6 +217,48 @@ namespace Senal
             }
         }
 
+        /// <summary>Mesa/catre contra la pared, con una lona que cuelga: se esconde uno abajo.</summary>
+        void BuildTable(Transform root, int i)
+        {
+            var t = new GameObject("Mesa" + (i + 1)).transform;
+            t.SetParent(root, false);
+            // Un poco más afuera que un armario: la mesa ocupa más de frente.
+            t.position = ZoneLayout.LockerPos(i) - ZoneLayout.LockerWallDir(i) * 0.1f;
+            t.rotation = Quaternion.Euler(0f, ZoneLayout.LockerYaw(i), 0f);
+            var wood = new Color(0.33f, 0.24f, 0.16f);
+            var top = Procedural.Box("Tapa", t, new Vector3(0f, 0.85f, 0f), new Vector3(1.9f, 0.08f, 1.1f), wood);
+            Interactable.Add(top, InteractKind.Locker, i);
+            for (int k = 0; k < 4; k++)
+                Procedural.Box("Pata", t, new Vector3(k % 2 == 0 ? -0.88f : 0.88f, 0.42f, k < 2 ? -0.48f : 0.48f), new Vector3(0.07f, 0.84f, 0.07f), wood * 0.8f, false);
+            // Lona que tapa a medias el frente
+            var hinge = new GameObject("Lona").transform;
+            hinge.SetParent(t, false);
+            hinge.localPosition = new Vector3(-0.9f, 0f, 0.55f);
+            Procedural.Box("Tela", hinge, new Vector3(0.6f, 0.55f, 0f), new Vector3(1.1f, 0.55f, 0.02f), new Color(0.22f, 0.26f, 0.2f), false);
+            m_LockerDoors.Add(hinge);
+            m_LockerDoorRenderers.Add(hinge.GetComponentsInChildren<Renderer>());
+        }
+
+        /// <summary>Rejilla de conducto a ras del piso: se entra gateando y sale en otro cuarto.</summary>
+        void BuildVent(Transform root, int i)
+        {
+            var v = new GameObject("Conducto" + (i + 1)).transform;
+            v.SetParent(root, false);
+            v.position = ZoneLayout.CellCenter(ZoneLayout.Lockers[i]) + ZoneLayout.LockerWallDir(i) * (ZoneLayout.CellSize * 0.5f - 0.12f);
+            v.rotation = Quaternion.Euler(0f, ZoneLayout.LockerYaw(i), 0f);
+            var steel = new Color(0.36f, 0.38f, 0.4f);
+            Procedural.Box("Marco", v, new Vector3(0f, 0.42f, -0.04f), new Vector3(1.1f, 0.84f, 0.06f), new Color(0.05f, 0.05f, 0.05f), false);
+            var hinge = new GameObject("Rejilla").transform;
+            hinge.SetParent(v, false);
+            hinge.localPosition = new Vector3(-0.5f, 0f, 0.02f);
+            var grate = Procedural.Box("Tapa", hinge, new Vector3(0.5f, 0.42f, 0f), new Vector3(1f, 0.76f, 0.03f), steel);
+            Interactable.Add(grate, InteractKind.Locker, i);
+            for (int k = 0; k < 5; k++)
+                Procedural.Box("Ranura", hinge, new Vector3(0.5f, 0.15f + k * 0.13f, 0.02f), new Vector3(0.85f, 0.03f, 0.01f), Color.black, false);
+            m_LockerDoors.Add(hinge);
+            m_LockerDoorRenderers.Add(hinge.GetComponentsInChildren<Renderer>());
+        }
+
         void BuildBunker()
         {
             var root = new GameObject("Bunker").transform;
@@ -226,6 +273,24 @@ namespace Senal
             // Puerta de salida (decorativa: los de campo "salen" al empezar la noche)
             Procedural.Box("Escotilla", root, new Vector3(0f, 1.1f, -4.95f), new Vector3(1.6f, 2.2f, 0.15f), new Color(0.3f, 0.35f, 0.3f), false);
 
+            // Dos compuertas por donde puede entrar la criatura (izquierda y derecha mirando a la consola).
+            for (int i = 0; i < 2; i++)
+            {
+                var hl = GameState.HatchLocal(i);
+                Procedural.Box("Hueco" + i, root, new Vector3(hl.x, 1.05f, -4.98f), new Vector3(1.5f, 2.1f, 0.05f), new Color(0.02f, 0.02f, 0.02f), false);
+                Procedural.Box("Marco" + i + "a", root, new Vector3(hl.x - 0.85f, 1.1f, -4.95f), new Vector3(0.2f, 2.3f, 0.2f), new Color(0.35f, 0.3f, 0.2f), false);
+                Procedural.Box("Marco" + i + "b", root, new Vector3(hl.x + 0.85f, 1.1f, -4.95f), new Vector3(0.2f, 2.3f, 0.2f), new Color(0.35f, 0.3f, 0.2f), false);
+                var door = Procedural.Box("Compuerta" + i, root, new Vector3(hl.x, 2.9f, -4.82f), new Vector3(1.5f, 2.1f, 0.12f), new Color(0.45f, 0.4f, 0.15f));
+                Interactable.Add(door, InteractKind.Hatch, i);
+                m_Hatches[i] = door.transform;
+                Label(root, i == 0 ? "COMPUERTA IZQ. (Z)" : "COMPUERTA DER. (C)", new Vector3(hl.x, 2.55f, -4.7f), 0.14f, Quaternion.Euler(0f, 180f, 0f));
+            }
+
+            // Escotilla en el punto de salida de la zona: por acá se vuelve al búnker si la consola quedó vacía.
+            var sc = ZoneLayout.CellCenter(ZoneLayout.Find('S'));
+            var zh = Procedural.Box("EscotillaZona", null, new Vector3(sc.x, 0.03f, sc.z), new Vector3(1.4f, 0.06f, 1.4f), new Color(0.25f, 0.3f, 0.2f));
+            Interactable.Add(zh, InteractKind.Hatch, 2);
+
             // Consola
             var desk = Procedural.Box("Consola", root, new Vector3(0f, 0.5f, 4.2f), new Vector3(3.4f, 1f, 1.2f), new Color(0.2f, 0.22f, 0.25f));
             Interactable.Add(desk, InteractKind.Console);
@@ -236,6 +301,7 @@ namespace Senal
             mr.material.EnableKeyword("_EMISSION");
             mr.material.SetTexture("_EmissionMap", SecurityCameras.FeedTexture);
             mr.material.SetColor("_EmissionColor", Color.white * 0.8f);
+            m_MonitorMat = mr.material;
             var radioLamp = Procedural.Prim(PrimitiveType.Sphere, "LuzRadio", root, new Vector3(1.4f, 1.1f, 4.0f), Vector3.one * 0.18f, Color.red, false, 0.2f);
             m_RadioLamp = radioLamp.GetComponent<Renderer>();
             var powerLamp = Procedural.Prim(PrimitiveType.Sphere, "LuzEnergia", root, new Vector3(-1.4f, 1.1f, 4.0f), Vector3.one * 0.18f, Color.green, false, 1f);
@@ -401,9 +467,21 @@ namespace Senal
 
             // Luces del búnker: titilan con poca energía, rojas sin energía.
             float power = gs != null && night ? gs.Power.Value : 100f;
+            bool silent = gs != null && night && gs.BunkerSilent.Value;
+            bool sealedB = gs != null && gs.BunkerSealed;
+            for (int i = 0; i < 2; i++)
+            {
+                if (m_Hatches[i] == null) continue;
+                bool closed = gs != null && night && gs.HatchClosed.Value == i;
+                var lp = m_Hatches[i].localPosition;
+                lp.y = Mathf.MoveTowards(lp.y, closed ? 1.05f : 2.9f, Time.deltaTime * 8f);
+                m_Hatches[i].localPosition = lp;
+            }
+            if (m_MonitorMat != null) m_MonitorMat.SetColor("_EmissionColor", sealedB ? Color.black : Color.white * 0.8f);
             foreach (var l in m_BunkerLights)
             {
-                if (power <= 0.01f) { l.color = new Color(0.8f, 0.1f, 0.1f); l.intensity = 0.5f; }
+                if (silent) { l.color = new Color(0.3f, 0.35f, 0.6f); l.intensity = 0.08f; }
+                else if (power <= 0.01f) { l.color = new Color(0.8f, 0.1f, 0.1f); l.intensity = 0.5f; }
                 else
                 {
                     l.color = new Color(1f, 0.85f, 0.6f);

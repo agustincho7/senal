@@ -104,7 +104,7 @@ namespace Senal
                 if (p.IsOperatorRole) continue;
                 var cell = ZoneLayout.WorldToCell(p.transform.position);
                 float dist = Vector3.Distance(new Vector3(p.transform.position.x, 0f, p.transform.position.z), new Vector3(c.transform.position.x, 0f, c.transform.position.z));
-                string st = !p.Alive.Value ? "muerto" : p.HiddenIn.Value >= 0 ? $"armario{p.HiddenIn.Value + 1}{(p.HoldingBreath.Value ? " sin respirar" : "")}" : $"{cell.x},{cell.y}{(p.FlashlightOn.Value ? "" : " sin linterna")}";
+                string st = !p.Alive.Value ? "muerto" : p.HiddenIn.Value >= 0 ? $"{ZoneLayout.HideName(p.HiddenIn.Value).Replace(" ", "")}{(p.Crawling.Value ? " gateando" : p.HoldingBreath.Value ? " sin respirar" : "")}" : $"{cell.x},{cell.y}{(p.FlashlightOn.Value ? "" : " sin linterna")}";
                 var bb = p.GetComponent<BotBrain>();
                 sb.Append($" {p.DisplayName}[{st} a {dist:0}m{(bb != null && p.Alive.Value ? ", " + bb.Describe() : "")}]");
             }

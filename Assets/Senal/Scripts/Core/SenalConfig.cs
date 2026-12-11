@@ -168,6 +168,16 @@ namespace Senal
         public float botRepeatLockerChance = 0.6f;
         [Tooltip("Qué tan bien aguanta la respiración (0 nunca, 1 siempre que la criatura está cerca).")]
         public float botBreathSkill = 0.7f;
+        [Tooltip("Cuántos escondites revisa como mucho cuando sabe que alguien se escondió por la zona (+1 si aprendió).")]
+        public int searchHidingChecks = 1;
+        [Tooltip("Radio (m) alrededor de donde lo perdió en el que considera escondites candidatos.")]
+        public float hideSearchRadius = 8f;
+        [Tooltip("Cuánto más probable es revisar el escondite de donde oyó el ruido (1 = no lo distingue).")]
+        public float heardHideBias = 1.8f;
+        [Tooltip("Segundos que se tarda en gatear de una punta a la otra de un conducto.")]
+        public float ventCrawlSeconds = 3f;
+        [Tooltip("Ruido metálico al gatear por el conducto (se oye en las dos puntas).")]
+        public float ventCrawlNoise = 0.3f;
         [Tooltip("En el respiro sólo se da vuelta si alguien hace ruido a menos de esta distancia (metros).")]
         public float relaxReengageDistance = 2.5f;
         [Tooltip("Si en el respiro se dio vuelta, cuánto persigue antes de volver a alejarse.")]
@@ -273,6 +283,34 @@ namespace Senal
         [Header("Dependencia del Operador (lo usa el host)")]
         [Tooltip("Si hay Operador, los de campo no pueden ganar sin él. Sin Operador (prueba en solitario) todo queda abierto.")]
         public bool fieldNeedsOperator = true;
+
+        [Header("Ataque al búnker")]
+        [Tooltip("Si la criatura puede ir a atacar el búnker del Operador.")]
+        public bool bunkerRaidsEnabled = true;
+        [Tooltip("Segundos de noche (después de la gracia) antes del primer ataque posible.")]
+        public float raidMinNightSeconds = 90f;
+        [Tooltip("Segundos mínimos entre ataques al búnker.")]
+        public float raidCooldownSeconds = 150f;
+        [Tooltip("Probabilidad por segundo de ir al búnker cuando el campo está tranquilo.")]
+        public float raidCalmChancePerSecond = 0.012f;
+        [Tooltip("Segundos sin nadie cerca de la criatura para considerar el campo tranquilo.")]
+        public float raidCalmSeconds = 35f;
+        [Tooltip("Ruido acumulado del Operador (sirenas, puertas, altavoz, balizas, radio) que la hace ir al búnker.")]
+        public float raidOperatorNoiseThreshold = 3f;
+        [Tooltip("Segundos de pasos acercándose antes de llegar a una compuerta.")]
+        public float raidApproachSeconds = 7f;
+        [Tooltip("Segundos que rasca la compuerta antes de entrar.")]
+        public float raidScratchSeconds = 15f;
+        [Tooltip("Segundos seguidos con ESA compuerta cerrada para que se vaya.")]
+        public float raidHatchHoldSeconds = 5f;
+        [Tooltip("Segundos seguidos en modo silencio (y sin ruido del Operador) para que pierda el interés.")]
+        public float raidSilenceSeconds = 9f;
+        [Tooltip("Probabilidad de que a mitad del rasguño se cambie a la otra compuerta.")]
+        public float raidSwitchChance = 0.3f;
+        [Tooltip("Volumen mínimo de un ruido en el campo para atraerla de vuelta durante el ataque.")]
+        public float raidLureLoudness = 0.6f;
+        [Tooltip("Segundos sin Operador en la consola para que un bot vaya a tomarla.")]
+        public float botTakeConsoleSeconds = 10f;
         [Tooltip("Energía que gasta marcar una pieza con la baliza.")]
         public float markCost = 6f;
         [Tooltip("Segundos que una pieza queda visible después de marcarla.")]

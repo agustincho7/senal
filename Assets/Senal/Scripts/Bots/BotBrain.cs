@@ -11,7 +11,7 @@ namespace Senal
     [RequireComponent(typeof(SenalPlayer))]
     public class BotBrain : MonoBehaviour
     {
-        public enum Mode { Explore, GetPiece, Deliver, WaitCode, Flee, GoHide, Hidden }
+        public enum Mode { Explore, GetPiece, Deliver, WaitCode, Flee, GoHide, Hidden, TakeConsole, Operator }
         public Mode Current { get; private set; } = Mode.Explore;
 
         SenalPlayer m_P;
@@ -22,7 +22,9 @@ namespace Senal
         int m_PathIdx, m_PathDoors = -1, m_TargetPiece = -1, m_TargetLocker = -1, m_FavLocker = -1;
         Vector2Int m_PathGoal = new Vector2Int(-99, -99);
         Vector3 m_Goal, m_StuckPos;
-        bool m_HasGoal, m_Sprint, m_OutOfBreath, m_WillHold, m_CreatureWasNear;
+        bool m_HasGoal, m_Sprint, m_OutOfBreath, m_WillHold, m_CreatureWasNear, m_TriedCrawl;
+        OperatorBrain m_Op;
+        float m_ConsoleEmptySince = -1f;
         float m_Repath, m_NextNoise, m_ModeUntil, m_HideUntil, m_Breath = 1f, m_StuckTimer, m_VertVel, m_SprintUntil, m_NextFlash, m_RetryDeliver;
 
         static SenalConfig Cfg => SenalConfig.Get;
@@ -108,7 +110,9 @@ namespace Senal
                 case Mode.Deliver: return "lleva la pieza a la antena";
                 case Mode.WaitCode: return "espera el código en la antena";
                 case Mode.Flee: return "¡huye!";
-                case Mode.GoHide: return $"corre al armario {m_TargetLocker + 1}";
+                case Mode.GoHide: return $"corre a {ZoneLayout.HideName(m_TargetLocker)}";
+                case Mode.TakeConsole: return "vuelve al búnker a tomar la consola";
+                case Mode.Operator: return "maneja la consola";
                 case Mode.Hidden: return m_P.HoldingBreath.Value ? "escondido, sin respirar" : "escondido";
                 default: return "explora";
             }
@@ -130,6 +134,15 @@ namespace Senal
             var c = CreatureAI.Instance;
             float dc = c != null ? Vector3.Distance(Flat(c.transform.position), Flat(transform.position)) : 999f;
 
+            if (m_P.IsOperatorRole)
+            {
+                // Bot en la consola: se queda quieto en el búnker y opera.
+                Current = Mode.Operator;
+                m_HasGoal = false;
+                m_Op ??= new OperatorBrain(m_Rng);
+                m_Op.Tick(gs);
+                return;
+            }
             if (Puppet)
             {
                 if (m_P.HiddenIn.Value >= 0) { if (m_Cc.enabled) m_Cc.enabled = false; return; }
@@ -138,6 +151,14 @@ namespace Senal
                 return;
             }
             if (m_P.HiddenIn.Value >= 0) { HiddenUpdate(gs, c, dc, dt); return; }
+            // Consola vacía: si nadie la toma, el bot más cercano a la salida vuelve al búnker.
+            if (gs.ConsoleEmpty)
+            {
+                if (m_ConsoleEmptySince < 0f) m_ConsoleEmptySince = Time.time;
+                if (Current != Mode.TakeConsole && Current != Mode.Flee && Current != Mode.GoHide && Time.time - m_ConsoleEmptySince > Cfg.botTakeConsoleSeconds && IsClosestToExit())
+                    SetMode(Mode.TakeConsole);
+            }
+            else { m_ConsoleEmptySince = -1f; if (Current == Mode.TakeConsole) SetMode(Mode.Explore); }
             if (Current == Mode.Hidden) SetMode(Mode.Explore);
             if (!m_Cc.enabled) m_Cc.enabled = true;
 
@@ -160,10 +181,14 @@ namespace Senal
                     {
                         if (m_FavLocker < 0) m_FavLocker = m_TargetLocker;
                         m_HideUntil = Time.time + Rand(10f, 25f);
-                        m_Breath = 1f; m_OutOfBreath = false; m_CreatureWasNear = false;
+                        m_Breath = 1f; m_OutOfBreath = false; m_CreatureWasNear = false; m_TriedCrawl = false;
                         gs.EnterLocker(m_P, m_TargetLocker);
                         m_HasGoal = false;
                     }
+                    break;
+                case Mode.TakeConsole:
+                    m_Goal = ZoneLayout.CellCenter(ZoneLayout.Find('S')); m_HasGoal = true;
+                    if (Arrived(1.8f)) { gs.TakeConsole(m_P); if (!m_P.IsOperatorRole) { SetMode(Mode.Explore); m_ConsoleEmptySince = Time.time + 20f; } }
                     break;
                 case Mode.WaitCode:
                     m_HasGoal = false;
@@ -195,6 +220,18 @@ namespace Senal
         }
 
         void SetMode(Mode m) { Current = m; m_HasGoal = false; }
+
+        bool IsClosestToExit()
+        {
+            var s = ZoneLayout.CellCenter(ZoneLayout.Find('S'));
+            float mine = Vector3.Distance(Flat(transform.position), Flat(s));
+            foreach (var p in SenalPlayer.All)
+            {
+                if (p == m_P || !p.IsBot || !p.Alive.Value || p.IsOperatorRole || p.HiddenIn.Value >= 0) continue;
+                if (Vector3.Distance(Flat(p.transform.position), Flat(s)) < mine) return false;
+            }
+            return true;
+        }
 
         void DecideEscape(GameState gs, CreatureAI c)
         {
@@ -297,6 +334,14 @@ namespace Senal
             // Aguantar la respiración cuando la criatura se acerca (a veces le sale mal).
             bool near = dc < 7f;
             if (near && !m_CreatureWasNear) m_WillHold = Roll(Cfg.botBreathSkill);
+            // En un conducto, a veces gatea al otro cuarto cuando la criatura se acerca.
+            int spot = m_P.HiddenIn.Value;
+            if (near && !m_TriedCrawl && !m_P.Crawling.Value && ZoneLayout.LockerKind(spot) == ZoneLayout.HideKind.Vent)
+            {
+                m_TriedCrawl = true;
+                if (Roll(0.5f)) { gs.CrawlVent(m_P); return; }
+            }
+            if (m_P.Crawling.Value) return;
             m_CreatureWasNear = near;
             bool hold = near && m_WillHold && !m_OutOfBreath;
             if (hold)

@@ -213,6 +213,9 @@ namespace Senal
                     NoiseSystem.Emit(speaker.transform.position, loud, NoiseKind.Voice, sender);
                 if (spk >= 0)
                     NoiseSystem.Emit(ZoneLayout.CellCenter(ZoneLayout.Speakers[spk]), loud * cfg.speakerNoiseFactor, NoiseKind.RadioSpeaker);
+                // El Operador que habla fuerte (radio o altavoz) hace ruido en el búnker.
+                if (speaker.IsOperatorRole && speaker.Alive.Value && (radio || spk >= 0) && loud > 0.05f)
+                    gs.AddOperatorNoise(loud * (spk >= 0 ? 0.25f : 0.1f) * samples / (float)MicCapture.Rate);
                 if ((flags & FlagJam) != 0 && Time.time > s_JamNoiseTimer)
                 {
                     s_JamNoiseTimer = Time.time + 0.5f;
@@ -324,6 +327,9 @@ namespace Senal
                 if (spk < ZoneLayout.Speakers.Length) pb.ReceiveSpeaker(ZoneLayout.CellCenter(ZoneLayout.Speakers[spk]) + Vector3.up * 3f, pcm);
                 return;
             }
+
+            // Búnker cerrado o en silencio: al Operador no le llega la radio.
+            if (radio && night && local.IsOperatorRole && local.Alive.Value && gs.BunkerSealed) return;
 
             // Los muertos no se escuchan entre los vivos, salvo susurros por radio llenos de estática.
             if (speakerDead && !localDead)

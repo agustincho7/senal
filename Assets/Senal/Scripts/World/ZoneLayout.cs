@@ -18,6 +18,9 @@ namespace Senal
     ///   L  reflector (se prende con "Luces")
     ///   o  contenedor (obstáculo para esconderse: no se pasa, tapa la vista)
     ///   H  armario contra la pared (escondite: se entra con E, la criatura los revisa)
+    ///   U  mesa o catre contra la pared (escondite bajo: se ve más, se oye más)
+    ///   V W X Y Z  rejilla de conducto: cada letra aparece dos veces y une esas dos rejillas.
+    ///              Adentro se puede gatear (Q) hasta la otra punta y salir en otro cuarto.
     /// </summary>
     public static class ZoneLayout
     {
@@ -30,22 +33,22 @@ namespace Senal
             "########################",
             "#p...H#.....p#....#...p#",
             "#.##..#.###..#.##.#.##.#",
-            "#.#.1....H#....#.....#.#",
-            "#.#.###...#.p###..#..#.#",
-            "#.....#...#...H#..#.p..#",
+            "#.#.1....H#U..X#X....#U#",
+            "#.#.###...#.p###.H#..#.#",
+            "#....U#...#...H#..#.p..#",
             "###a#################c##",
             "#p.H#...o.R.........o.##",
             "#...#..####...####.....#",
-            "#.###..#..#.M.#..#.###.#",
-            "#.....H#p.#...#..#...#.#",
-            "#.###..#..#...#Hp#.#.#.#",
+            "#.###..#..#.M.#.V#V###.#",
+            "#U....H#pU#U.Y#Y.#...#.#",
+            "#.###.Z#Z.#...#Hp#.#.#.#",
             "#...#..##.##.##.##.#...#",
             "#.p.#...o...o..3..o.H#.#",
             "#...####..A...o..o...#p#",
             "#..L...#.....######..#.#",
             "#.####.#.##..#...H#....#",
-            "#....#.......#.p..b..T.#",
-            "#.p.H#.2##.#.#....#....#",
+            "#..UW#W......#.p..b..T.#",
+            "#.p.H#.2##.#.#U...#....#",
             "#.##.#...#.#.######.##.#",
             "#..#.###.#.#.......L..H#",
             "#..#.....#..H###.o..o..#",
@@ -157,17 +160,58 @@ namespace Senal
         /// <summary>Altavoces del Operador: en cada cámara y cada sirena.</summary>
         public static Vector2Int[] Speakers => new[] { Find('1'), Find('2'), Find('3'), Find('R'), Find('T') };
         public static readonly string[] SpeakerNames = { "Altavoz cam 1", "Altavoz cam 2", "Altavoz cam 3", "Altavoz centro", "Altavoz este" };
-        // ---------- armarios ----------
+        // ---------- escondites (armarios, mesas y conductos) ----------
+        // Por historia el código los llama "Lockers"; cada uno tiene su tipo.
+        public enum HideKind { Locker, Table, Vent }
+        public const string HideChars = "HUVWXYZ";
         static List<Vector2Int> s_Lockers;
-        public static List<Vector2Int> Lockers => s_Lockers ??= FindAll('H');
+        public static List<Vector2Int> Lockers
+        {
+            get
+            {
+                if (s_Lockers != null) return s_Lockers;
+                s_Lockers = new List<Vector2Int>();
+                for (int y = 0; y < Height; y++)
+                    for (int x = 0; x < Width; x++)
+                        if (HideChars.IndexOf(Map[y][x]) >= 0) s_Lockers.Add(new Vector2Int(x, y));
+                return s_Lockers;
+            }
+        }
+        public static HideKind LockerKind(int i)
+        {
+            char c = Map[Lockers[i].y][Lockers[i].x];
+            return c == 'H' ? HideKind.Locker : c == 'U' ? HideKind.Table : HideKind.Vent;
+        }
+        /// <summary>La otra punta de un conducto (o -1 si no es un conducto).</summary>
+        public static int VentPartner(int i)
+        {
+            if (LockerKind(i) != HideKind.Vent) return -1;
+            char c = Map[Lockers[i].y][Lockers[i].x];
+            for (int j = 0; j < Lockers.Count; j++)
+                if (j != i && Map[Lockers[j].y][Lockers[j].x] == c) return j;
+            return -1;
+        }
+        public static string HideName(int i)
+        {
+            switch (LockerKind(i))
+            {
+                case HideKind.Table: return $"mesa {i + 1}";
+                case HideKind.Vent: return $"conducto {i + 1}";
+                default: return $"armario {i + 1}";
+            }
+        }
 
-        /// <summary>Hacia dónde está la pared en la que se apoya el armario.</summary>
+        /// <summary>Hacia dónde está la pared en la que se apoya el escondite.</summary>
         public static Vector3 LockerWallDir(int i)
         {
             var c = Lockers[i];
             var dirs = new[] { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, -1), new Vector2Int(0, 1) };
             foreach (var d in dirs)
                 if (IsWall(c.x + d.x, c.y + d.y) && Walkable(c.x - d.x, c.y - d.y, 0))
+                    return (CellCenter(c + d) - CellCenter(c)).normalized;
+            // En un pasillo angosto: cualquier pared sirve.
+            foreach (var d in dirs)
+                if (IsWall(c.x + d.x, c.y + d.y))
                     return (CellCenter(c + d) - CellCenter(c)).normalized;
             return Vector3.forward;
         }

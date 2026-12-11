@@ -47,6 +47,13 @@ namespace Senal
             var gs = GameState.Instance;
             var local = SenalPlayer.Local;
             if (IsOpen && (gs == null || !gs.IsNight || local == null || !local.IsOperatorRole)) Close();
+            // Compuertas y silencio: andan con o sin la consola abierta.
+            if (gs != null && gs.IsNight && local != null && local.IsOperatorRole && local.Alive.Value && !SenalUI.MenuOpen && !m_TypingCode && !SpectatorCam.Active)
+            {
+                if (Inp.Down(KeyCode.Z)) gs.SetHatchRpc(gs.HatchClosed.Value == 0 ? -1 : 0);
+                if (Inp.Down(KeyCode.C)) gs.SetHatchRpc(gs.HatchClosed.Value == 1 ? -1 : 1);
+                if (Inp.Down(KeyCode.X)) gs.SetSilentRpc(!gs.BunkerSilent.Value);
+            }
             if (!IsOpen) return;
 
             if (Time.frameCount != LastToggleFrame && (Inp.Down(KeyCode.E) || Inp.Down(KeyCode.Escape))) { Close(); return; }
@@ -88,16 +95,41 @@ namespace Senal
             }
         }
 
+        /// <summary>Aviso de ataque y estado de compuertas/silencio. No dice de qué lado rasca: hay que escuchar.</summary>
+        static void DrawBunkerStatus(GameState gs, Rect r)
+        {
+            string st = gs.BunkerSilent.Value ? "SILENCIO: todo apagado, sin radio ni cámaras (X para prender)"
+                      : gs.HatchClosed.Value >= 0 ? $"Compuerta {GameState.HatchName(gs.HatchClosed.Value).ToUpper()} cerrada: sin radio ni cámaras"
+                      : "";
+            if (gs.RaidAlert.Value)
+            {
+                if (Mathf.Repeat(Time.time, 0.8f) < 0.5f) Ui.Fill(r, new Color(0.5f, 0f, 0f, 0.6f));
+                Ui.Shadowed(new Rect(r.x, r.y + 2, r.width, 26), "¡ALGO RASCA UNA COMPUERTA! Escuchá de qué lado: Z izquierda · C derecha · X silencio", Ui.Prompt);
+                if (st.Length > 0) Ui.Shadowed(new Rect(r.x, r.y + 28, r.width, 22), st, Ui.TinyCentered);
+            }
+            else if (st.Length > 0) Ui.Shadowed(new Rect(r.x, r.y + 2, r.width, 22), st, Ui.TinyCentered);
+        }
+
         void OnGUI()
         {
-            if (!IsOpen) return;
             var gs = GameState.Instance;
             if (gs == null) return;
+            var local = SenalPlayer.Local;
+            if (!IsOpen)
+            {
+                // Afuera de la consola, el Operador igual ve el estado del búnker.
+                if (local == null || !local.IsOperatorRole || !gs.IsNight || !local.Alive.Value) return;
+                Ui.Begin();
+                DrawBunkerStatus(gs, new Rect(Ui.Width / 2 - 380, 70, 760, 60));
+                return;
+            }
             Ui.Begin();
             float W = Ui.Width;
             Ui.Fill(new Rect(0, 0, W, Ui.VirtualHeight), new Color(0.02f, 0.03f, 0.02f, 0.97f));
             GUI.Label(new Rect(20, 12, 600, 40), "CONSOLA DEL OPERADOR", Ui.Title);
-            GUI.Label(new Rect(W - 420, 20, 400, 30), "E/Esc: levantarte · V: radio · B: altavoz · 1-4: cámaras y dron · R: radar", Ui.Tiny);
+            GUI.Label(new Rect(W - 520, 8, 500, 30), "E/Esc: levantarte · V: radio · B: altavoz · 1-4: cámaras y dron · R: radar", Ui.Tiny);
+            GUI.Label(new Rect(W - 520, 28, 500, 30), "Z / C: compuerta izquierda / derecha · X: apagar todo (silencio)", Ui.Tiny);
+            DrawBunkerStatus(gs, new Rect(360, 10, Mathf.Max(300f, W - 900), 46));
 
             // ---- Cámara ----
             var feed = new Rect(20, 60, 740, 416);
@@ -113,6 +145,11 @@ namespace Senal
             if (!gs.HasPower) camLabel += "  ·  SIN ENERGÍA";
             else if (!gs.FuseOk(FuseFlags.Cameras)) camLabel += "  ·  SIN SEÑAL (fusible)";
             else if (stat > 0.5f) camLabel += "  ·  INTERFERENCIA";
+            if (gs.BunkerSealed)
+            {
+                Ui.Fill(feed, Color.black);
+                camLabel = gs.BunkerSilent.Value ? "APAGADO (silencio)" : $"SIN SEÑAL · compuerta {GameState.HatchName(gs.HatchClosed.Value)} cerrada";
+            }
             Ui.Shadowed(new Rect(feed.x + 10, feed.y + 6, 500, 30), camLabel, Ui.Label);
             if (Mathf.Repeat(Time.time, 1f) < 0.5f) Ui.Fill(new Rect(feed.xMax - 26, feed.y + 12, 12, 12), Color.red);
 

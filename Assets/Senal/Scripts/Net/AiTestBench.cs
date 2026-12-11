@@ -119,6 +119,8 @@ namespace Senal
             ("busqueda", "Pierde el rastro: busca en la zona correcta", b => b.ScSearch()),
             ("respiro",  "Respiro después de una persecución",          b => b.ScRelax()),
             ("presion",  "Reparte la presión entre jugadores",          b => b.ScPressure()),
+            ("escondite","Escondite sin ser visto: la criatura duda",   b => b.ScHideDoubt()),
+            ("bunker",   "Ataque al búnker: se defiende y se releva",   b => b.ScBunker()),
         };
 
         /// <summary>-cfg "creatureWanderSpeed=2.2,hearingThreshold=0.05": cambia campos de SenalConfig para esta corrida.</summary>
@@ -169,6 +171,8 @@ namespace Senal
             if (Gs.IsNight) Gs.BenchEndNight("FIN DEL ESCENARIO");
             yield return null;
             if (Gs.CurrentPhase.Value != Phase.Lobby) Gs.ReturnToLobby();
+            yield return null;
+            Gs.ClaimOperatorRpc(true); // si el Operador murió en un escenario anterior, lo retoma el host
             yield return null;
             while (BotManager.Count < bots) { BotManager.Add(); yield return null; }
             while (BotManager.Count > bots) { BotManager.Remove(); yield return null; }
@@ -477,6 +481,104 @@ namespace Senal
             Result("Reparto de presión", pass, txt.Length > 0 ? txt : "la criatura no presionó a nadie");
         }
 
+        IEnumerator ScHideDoubt()
+        {
+            yield return NewNight(m_Seed + 60, 1, 0f);
+            var rng = new System.Random(m_Seed + 60);
+            var bot = Bots()[0];
+            bot.BenchImmortal = true;
+            bot.GetComponent<BotBrain>().Puppet = true;
+            float rad = ZoneLayout.Scaled(Cfg.hideSearchRadius);
+            var spots = Enumerable.Range(0, ZoneLayout.Lockers.Count)
+                .Where(i => Enumerable.Range(0, ZoneLayout.Lockers.Count).Count(j => j != i && Dist(ZoneLayout.LockerFront(i), ZoneLayout.LockerFront(j)) < rad) >= 2).ToList();
+            int trials = 10, found = 0, candSum = 0;
+            var kinds = new List<string>();
+            for (int k = 0; k < trials && spots.Count > 0; k++)
+            {
+                int L = spots[rng.Next(spots.Count)];
+                var front = ZoneLayout.LockerFront(L);
+                Put(bot, front);
+                yield return new WaitForSeconds(0.3f);
+                Cr.BenchPlace(CellAtDistance(front, S(25f), S(40f), rng)); // lejos: no lo ve entrar
+                yield return null;
+                Gs.EnterLocker(bot, L);
+                bot.HoldingBreath.Value = true;
+                Cr.BenchPlace(CellAtDistance(front, S(4f), S(8f), rng));
+                yield return null;
+                var guess = front + new Vector3((float)rng.NextDouble() * 4f - 2f, 0f, (float)rng.NextDouble() * 4f - 2f);
+                Cr.BenchLostNear(guess);
+                candSum += Cr.LastHideCandidates;
+                float t0 = Time.time; bool hit = false;
+                while (Time.time - t0 < 30f && !hit)
+                {
+                    if (Cr.CheckingLocker == L) hit = true;
+                    yield return null;
+                }
+                if (hit) found++;
+                kinds.Add($"{ZoneLayout.HideName(L)}:{(hit ? "lo encontró" : "no")}");
+                bot.HoldingBreath.Value = false;
+                Gs.ExitLocker(bot);
+                yield return new WaitForSeconds(0.5f);
+            }
+            float rate = found / (float)Mathf.Max(1, trials);
+            float avg = candSum / (float)Mathf.Max(1, trials);
+            m_Metrics["escondite_encontrado_pct"] = rate;
+            Line("  " + string.Join(" · ", kinds));
+            Result("Escondite sin ser visto", spots.Count == 0 ? (bool?)null : rate >= 0.15f && rate <= 0.85f && avg >= 1.8f,
+                $"de {trials} veces lo encontró {found} ({rate:P0}); revisó {avg:0.0} escondites en promedio de los que había cerca (ni siempre ni nunca = hay incertidumbre)");
+        }
+
+        IEnumerator ScBunker()
+        {
+            float calm = Cfg.raidCalmChancePerSecond, noise = Cfg.raidOperatorNoiseThreshold;
+            Cfg.raidCalmChancePerSecond = 0f; Cfg.raidOperatorNoiseThreshold = 9999f; // sólo los ataques que manda el escenario
+            yield return NewNight(m_Seed + 70, 2, 0f, needsOperator: true);
+            var bots = Bots();
+            foreach (var b in bots) { b.BenchImmortal = true; var bb = b.GetComponent<BotBrain>(); bb.Puppet = true; bb.Halt(); }
+            var host = SenalPlayer.Local;
+            var sCell = ZoneLayout.CellCenter(ZoneLayout.Find('S'));
+            string log = "";
+            bool repelled = false, lured = false, killed = false, retaken = false;
+            if (host == null || !host.IsOperatorRole) { Result("Ataque al búnker", null, "el host no quedó de Operador"); goto done; }
+
+            for (int k = 0; k < 3; k++)
+            {
+                KeepPower();
+                Gs.SetHatchRpc(-1); Gs.SetSilentRpc(false);
+                Cr.BenchPlace(sCell + new Vector3(2f, 0f, 0f));
+                yield return null;
+                int rep0 = Cr.RaidsRepelled, lure0 = Cr.RaidLures, kill0 = Cr.RaidKills;
+                Cr.BenchRaidNow();
+                float t0 = Time.time;
+                while (Time.time - t0 < 20f && !Cr.RaidAtHatch) yield return null;
+                if (!Cr.RaidAtHatch) { log += $" ataque {k + 1}: nunca llegó a la compuerta ·"; continue; }
+                if (k == 0) Gs.SetHatchRpc(Cr.RaidSide);                     // escucha bien y cierra esa
+                else if (k == 1) NoiseSystem.Emit(bots[0].transform.position, 0.9f, NoiseKind.Voice, bots[0].Id); // el campo la llama
+                t0 = Time.time;
+                while (Time.time - t0 < 40f && Cr.RaidActive)
+                {
+                    if (k == 0 && Cr.RaidSide >= 0 && Gs.HatchClosed.Value != Cr.RaidSide) Gs.SetHatchRpc(Cr.RaidSide); // si se cambió de lado
+                    yield return null;
+                }
+                if (k == 0) { repelled = Cr.RaidsRepelled > rep0; log += $" compuerta correcta: {(repelled ? "se fue" : "no se fue")} ·"; }
+                if (k == 1) { lured = Cr.RaidLures > lure0; log += $" ruido del campo: {(lured ? "volvió al campo" : "no le hizo caso")} ·"; }
+                if (k == 2) { killed = Cr.RaidKills > kill0 && !host.Alive.Value; log += $" sin defenderse: {(killed ? "mató al Operador" : "no lo mató")} ·"; }
+                yield return new WaitForSeconds(1f);
+            }
+            if (killed)
+            {
+                foreach (var b in bots) b.GetComponent<BotBrain>().Puppet = false;
+                float t0 = Time.time;
+                while (Time.time - t0 < 90f && !bots.Any(b => b.IsOperatorRole)) yield return null;
+                var op = bots.FirstOrDefault(b => b.IsOperatorRole);
+                retaken = op != null;
+                log += retaken ? $" {op.DisplayName} volvió y tomó la consola a los {Time.time - t0:0} s" : " nadie tomó la consola en 90 s";
+            }
+            Result("Ataque al búnker", repelled && lured && killed && retaken, log.Trim(' ', '·'));
+        done:
+            Cfg.raidCalmChancePerSecond = calm; Cfg.raidOperatorNoiseThreshold = noise;
+        }
+
         // ================= partidas libres =================
         IEnumerator FreeRun(int seed, int bots, float minutes, RunMetrics m)
         {
@@ -491,8 +593,8 @@ namespace Senal
         {
             simulateOperator &= Gs.NeedsOperator.Value;
             var opRng = SenalRandom.Make();
-            m_OpNextMark = Time.time + 8f + (float)opRng.NextDouble() * 10f;
-            m_OpCodeAt = -1f;
+            m_Op = new OperatorBrain(opRng);
+            int raids0 = Cr != null ? Cr.Raids : 0, rep0 = Cr != null ? Cr.RaidsRepelled : 0, kill0 = Cr != null ? Cr.RaidKills : 0, lure0 = Cr != null ? Cr.RaidLures : 0;
             float t0 = Time.time;
             var alive = new Dictionary<SenalPlayer, bool>();
             foreach (var p in SenalPlayer.All) if (!p.IsOperatorRole) alive[p] = true;
@@ -506,7 +608,8 @@ namespace Senal
             {
                 float dt = Time.deltaTime, now = Time.time - t0;
                 KeepPowerSoft();
-                if (simulateOperator) OperatorTick(m, opRng);
+                if (simulateOperator) OperatorTick(m);
+                if (Cr != null) { m.Raids = Cr.Raids - raids0; m.RaidsRepelled = Cr.RaidsRepelled - rep0; m.RaidKills = Cr.RaidKills - kill0; m.RaidLures = Cr.RaidLures - lure0; }
                 var st = Cr.CurrentState.Value;
                 bool chasing = st == CreatureAI.State.Chase;
                 if (chasing && chaseStart < 0f) { chaseStart = now; if (m.FirstContact < 0f) m.FirstContact = now; }
@@ -544,64 +647,15 @@ namespace Senal
         // Imita a una persona en el búnker: cada tanto revisa cámaras y marca la pieza que tiene más cerca
         // algún compañero (no siempre la mejor), y cuando le dictan el código tarda unos segundos en
         // escribirlo y a veces se equivoca.
-        float m_OpNextMark, m_OpCodeAt, m_OpNextDoor;
-        int m_OpCode = -1;
+        OperatorBrain m_Op;
 
-        void OperatorTick(RunMetrics m, System.Random rng)
+        void OperatorTick(RunMetrics m)
         {
-            float R(float a, float b) => a + (float)rng.NextDouble() * (b - a);
-            if (Time.time >= m_OpNextMark)
-            {
-                m_OpNextMark = Time.time + R(Cfg.benchOperatorMarkMin, Cfg.benchOperatorMarkMax);
-                var field = SenalPlayer.All.Where(p => p.Alive.Value && !p.IsOperatorRole).ToList();
-                var cand = Enumerable.Range(0, Gs.Pieces.Count)
-                    .Where(i => Gs.Pieces[i].state == PieceState.OnGround && !Gs.IsRevealed(i)).ToList();
-                if (field.Count > 0 && cand.Count > 0)
-                {
-                    int pick = rng.NextDouble() < 0.65
-                        ? cand.OrderBy(i => field.Min(p => Dist(p.transform.position, Gs.Pieces[i].position))).First()
-                        : cand[rng.Next(cand.Count)];
-                    Gs.MarkPieceRpc(pick);
-                    m.Marks++;
-                }
-            }
-            // Puertas: como una persona mirando el mapa, abre las que frenan a un compañero
-            // (si la criatura no está al lado) y a veces cierra una en la cara de la criatura en plena persecución.
-            if (Time.time >= m_OpNextDoor)
-            {
-                m_OpNextDoor = Time.time + 1f;
-                var field = SenalPlayer.All.Where(p => p.Alive.Value && !p.IsOperatorRole && p.HiddenIn.Value < 0).ToList();
-                var doors = ZoneLayout.Doors;
-                for (int d = 0; d < doors.Length; d++)
-                {
-                    var dp = ZoneLayout.CellCenter(doors[d]);
-                    float dCr = Cr != null ? Dist(Cr.transform.position, dp) : 999f;
-                    bool closed = (Gs.DoorsClosed.Value & (1 << d)) != 0;
-                    if (closed)
-                    {
-                        if (dCr > 12f && field.Any(p => Dist(p.transform.position, dp) < 7f) && rng.NextDouble() < 0.4)
-                        { Gs.ToggleDoorRpc(d); m.DoorMoves++; }
-                    }
-                    else if (Cr != null && Cr.CurrentState.Value == CreatureAI.State.Chase)
-                    {
-                        var t = SenalPlayer.Find(Cr.ChaseTarget);
-                        if (t == null) continue;
-                        float ct = Dist(Cr.transform.position, t.transform.position);
-                        if (dCr < 7f && dCr < ct && Dist(t.transform.position, dp) < ct && Dist(t.transform.position, dp) > 2f && rng.NextDouble() < 0.3)
-                        { Gs.ToggleDoorRpc(d); m.DoorMoves++; }
-                    }
-                }
-            }
-            int pending = Gs.BenchPendingCode;
-            if (pending >= 0 && pending != m_OpCode) { m_OpCode = pending; m_OpCodeAt = Time.time + R(4f, 10f); }
-            if (pending >= 0 && m_OpCodeAt > 0f && Time.time >= m_OpCodeAt)
-            {
-                bool typo = rng.NextDouble() < 0.1;
-                Gs.ConfirmCodeRpc(typo ? pending + 1 : pending);
-                if (typo) m.WrongCodes++;
-                m_OpCodeAt = -1f;
-                if (typo) m_OpCode = -1;
-            }
+            // El host simula al Operador mientras siga siéndolo (si muere, otro toma la consola).
+            var host = SenalPlayer.Local;
+            if (host == null || !host.IsOperatorRole || !host.Alive.Value) return;
+            m_Op.Tick(Gs);
+            m.Marks = m_Op.Marks; m.DoorMoves = m_Op.DoorMoves; m.WrongCodes = m_Op.WrongCodes;
         }
 
         float m_PowerTimer;
@@ -639,6 +693,9 @@ namespace Senal
             m_Metrics["duracion_prom_s"] = (float)runs.Average(r => r.Duration);
             m_Metrics["escala_mapa"] = ZoneLayout.MapScale;
             m_Metrics["ganadas_pct"] = runs.Count(r => r.Result == "ganaron") / (float)runs.Count;
+            m_Metrics["ataques_bunker_por_partida"] = (float)runs.Average(r => r.Raids);
+            m_Metrics["operador_muerto_pct"] = runs.Count(r => r.RaidKills > 0) / (float)runs.Count;
+            Line($"  ataques al búnker por partida: {runs.Average(r => r.Raids):0.0} · Operador muerto en {runs.Count(r => r.RaidKills > 0)} de {runs.Count} partidas");
             int shortRuns = runs.Count - longRuns.Count;
             Result("Partidas libres: hay contacto", longRuns.Count == 0 ? (bool?)null : contacts.Count == longRuns.Count,
                 $"{contacts.Count} de {longRuns.Count} partidas tuvieron persecución{(shortRuns > 0 ? $" ({shortRuns} terminaron antes de que la criatura arrancara: no cuentan)" : "")}");
@@ -656,7 +713,7 @@ namespace Senal
             public readonly Dictionary<string, float> ChaseByPlayer = new Dictionary<string, float>();
             public readonly Dictionary<string, float> MenaceByPlayer = new Dictionary<string, float>();
             public readonly Dictionary<string, int> HintsByPlayer = new Dictionary<string, int>();
-            public int Relaxes, Hints, Hides, Escapes, Decoys, BotUnsticks, Marks, WrongCodes, DoorMoves;
+            public int Relaxes, Hints, Hides, Escapes, Decoys, BotUnsticks, Marks, WrongCodes, DoorMoves, Raids, RaidsRepelled, RaidKills, RaidLures;
             public string Result = "";
 
             public Dictionary<string, float> PressureShares()
@@ -673,6 +730,7 @@ namespace Senal
                 line($"  resultado: {Result} · duró {Duration:0} s · el Operador simulado marcó {Marks} piezas, movió puertas {DoorMoves} veces y se equivocó {WrongCodes} veces con el código");
                 line($"  primer contacto: {(FirstContact >= 0f ? $"{FirstContact:0} s" : "nunca")} · persecuciones {Chases.Count} (promedio {(Chases.Count > 0 ? Chases.Average() : 0):0.0} s, máx {(Chases.Count > 0 ? Chases.Max() : 0):0.0} s)");
                 line($"  ciclos tensión/calma (respiros): {Relaxes} · pistas del Director: {Hints}");
+                line($"  ataques al búnker: {Raids} · frenados {RaidsRepelled} · atraída al campo {RaidLures} · Operador muerto {RaidKills}");
                 line($"  capturas: {(Captures.Count > 0 ? string.Join(", ", Captures) : "ninguna")}");
                 line($"  presión: {string.Join(" · ", PressureShares().Select(kv => $"{kv.Key} {kv.Value:P0}"))}");
                 line($"  se salvaron con: armarios {Hides} · escapes {Escapes} · señuelos {Decoys}");

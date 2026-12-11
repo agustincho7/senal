@@ -337,8 +337,35 @@ namespace Senal
         // ================= adentro del armario =================
         static void DrawLockerView(SenalPlayer local, float W, float H)
         {
-            // Todo negro salvo las rendijas de la puerta a la altura de los ojos.
+            var kind = ZoneLayout.LockerKind(local.HiddenIn.Value);
             var black = new Color(0f, 0f, 0f, 0.97f);
+            if (local.Crawling.Value)
+            {
+                Ui.Fill(new Rect(0, 0, W, H), Color.black);
+                Ui.Shadowed(new Rect(W / 2 - 300, H / 2 - 13, 600, 26), "Gateando por el conducto...", Ui.Prompt);
+                return;
+            }
+            if (kind == ZoneLayout.HideKind.Table)
+            {
+                // Bajo la mesa: la tapa arriba y la lona a los costados.
+                Ui.Fill(new Rect(0, 0, W, H * 0.42f), black);
+                Ui.Fill(new Rect(0, H * 0.42f, W * 0.12f, H), new Color(0f, 0f, 0f, 0.85f));
+                Ui.Fill(new Rect(W * 0.88f, H * 0.42f, W * 0.12f, H), new Color(0f, 0f, 0f, 0.85f));
+                DrawBreath(local, W, H, "Bajo la mesa", "Mantené Espacio para no respirar · E salir · se ve más que en un armario");
+                return;
+            }
+            if (kind == ZoneLayout.HideKind.Vent)
+            {
+                // Adentro del conducto: sólo la rejilla.
+                Ui.Fill(new Rect(0, 0, W, H * 0.45f), black);
+                Ui.Fill(new Rect(0, H * 0.75f, W, H * 0.25f), black);
+                Ui.Fill(new Rect(0, H * 0.45f, W * 0.3f, H * 0.3f), black);
+                Ui.Fill(new Rect(W * 0.7f, H * 0.45f, W * 0.3f, H * 0.3f), black);
+                for (int k = 0; k < 5; k++) Ui.Fill(new Rect(W * 0.3f, H * 0.45f + k * H * 0.06f, W * 0.4f, H * 0.012f), black);
+                DrawBreath(local, W, H, "En el conducto", "Espacio no respirar · Q gatear al otro cuarto · E salir");
+                return;
+            }
+            // Armario: todo negro salvo las rendijas de la puerta a la altura de los ojos.
             float bandTop = H * 0.36f, slit = H * 0.035f, gap = H * 0.03f;
             int slits = 4;
             float left = W * 0.22f, right = W * 0.78f;
@@ -354,14 +381,19 @@ namespace Senal
             }
             Ui.Fill(new Rect(0, y, W, H - y), black);
 
+            DrawBreath(local, W, H, "Escondido", "Mantené Espacio para no respirar cuando esté cerca · E salir · la criatura puede revisar el armario");
+        }
+
+        static void DrawBreath(SenalPlayer local, float W, float H, string idle, string help)
+        {
             // Aire
             float breath = local.Breath;
             var barCol = local.HoldingBreath.Value ? new Color(0.4f, 0.7f, 1f) : breath < 0.35f ? new Color(1f, 0.3f, 0.2f) : new Color(0.8f, 0.8f, 0.8f);
             Ui.Fill(new Rect(W / 2 - 150, H - 120, 300, 12), new Color(0.15f, 0.15f, 0.15f, 0.9f));
             Ui.Fill(new Rect(W / 2 - 150, H - 120, 300 * breath, 12), barCol);
-            string state = local.HoldingBreath.Value ? "Aguantando la respiración..." : breath < 0.35f ? "Recuperando el aire" : "Escondido";
+            string state = local.HoldingBreath.Value ? "Aguantando la respiración..." : breath < 0.35f ? "Recuperando el aire" : idle;
             Ui.Shadowed(new Rect(W / 2 - 300, H - 150, 600, 26), state, Ui.Prompt);
-            Ui.Shadowed(new Rect(W / 2 - 300, H - 100, 600, 24), "Mantené Espacio para no respirar cuando esté cerca · E salir · la criatura puede revisar el armario", Ui.TinyCentered);
+            Ui.Shadowed(new Rect(W / 2 - 300, H - 100, 600, 24), help, Ui.TinyCentered);
         }
 
         // ================= depuración (host) =================

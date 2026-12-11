@@ -11,7 +11,7 @@ namespace Senal
     /// </summary>
     public class CreatureAI : NetworkBehaviour
     {
-        public enum State : byte { Wander, Investigate, Chase, Pound, Ambush, Feint, Search, Retreat, CheckLocker }
+        public enum State : byte { Wander, Investigate, Chase, Pound, Ambush, Feint, Search, Retreat, CheckLocker, BunkerRaid }
 
         // ---- búsqueda sistemática y armarios (host) ----
         struct Step { public Vector3 pos; public int locker; }
@@ -40,6 +40,9 @@ namespace Senal
         }
         public void BenchChase(SenalPlayer p) => StartChase(p.Id, p.transform.position, false);
         public void BenchEndGrace() => m_GraceUntil = 0f;
+        /// <summary>(Banco) "Te perdí por acá": elige escondites candidatos cerca de ese punto.</summary>
+        public void BenchLostNear(Vector3 pos) => StartHideSearch(pos, -1, false);
+        public int LastHideCandidates { get; private set; }
         public string DebugMove => $"celda {ZoneLayout.WorldToCell(transform.position)} meta {ZoneLayout.WorldToCell(m_Goal)} camino {m_Path.Count}/{m_PathIndex} estado {CurrentState.Value} vel {m_LastSpeed:0.0}";
         public string SearchInfo { get; private set; } = "";
         bool Knows(CreatureDirector.Skill s) => Director != null && Director.Knows(s);
@@ -63,11 +66,67 @@ namespace Senal
             if (d > Cfg.seeEnterLockerRange || gs == null || !LineOfSight(me, front, gs.DoorsClosed.Value)) return;
             var to = (front - me).normalized;
             bool looking = Vector3.Angle(transform.forward, to) < Cfg.creatureSightAngle * 0.5f;
-            if (IsChasing(p.Id) || d < SightRange(p) * 1.5f || (looking && d < Cfg.creatureFlashlightSightRange))
+            // Lo VIO meterse (lo tenía a la vista de verdad): va derecho a ese escondite.
+            bool saw = looking && (d < SightRange(p) * 1.2f || (p.FlashlightOn.Value && d < Cfg.creatureFlashlightSightRange));
+            if (saw)
             {
                 CheckLocker(locker, false, true);
-                DebugText = $"vio a {p.DisplayName} meterse en el armario {locker + 1}";
+                DebugText = $"vio a {p.DisplayName} meterse en {ZoneLayout.HideName(locker)}";
             }
+            else if (IsChasing(p.Id) || d < Cfg.creatureSightRange * 2f)
+            {
+                // Sólo lo oyó o lo perdió de vista justo ahí: sabe más o menos dónde, no en cuál.
+                StartHideSearch(front, locker, true);
+                DebugText = $"perdió a {p.DisplayName} cerca de unos escondites";
+            }
+        }
+
+        /// <summary>
+        /// Elige qué escondites revisar cerca de un punto, al azar pero con criterio: los más cercanos,
+        /// los del tipo que más usan, el favorito si lo aprendió y (si oyó algo) el de donde vino el ruido.
+        /// Nunca mira quién está adentro: puede errarle.
+        /// </summary>
+        List<int> PickHidingCandidates(Vector3 center, float radius, int max, int heard, float heardBias)
+        {
+            var idx = new List<int>(); var w = new List<float>();
+            int fav = Director != null && Knows(CreatureDirector.Skill.FavoriteLocker) ? Director.FavoriteLocker : -1;
+            for (int i = 0; i < ZoneLayout.Lockers.Count; i++)
+            {
+                float d = Vector3.Distance(ZoneLayout.LockerFront(i), Flat(center));
+                if (d > radius) continue;
+                float wt = 1f / (1f + d / 8f);
+                if (Director != null) wt *= 1f + Director.KindShare(ZoneLayout.LockerKind(i));
+                if (i == fav) wt *= 2f;
+                if (i == heard) wt *= heardBias;
+                idx.Add(i); w.Add(wt);
+            }
+            var pick = new List<int>();
+            while (pick.Count < max && idx.Count > 0)
+            {
+                float sum = 0f; foreach (var x in w) sum += x;
+                float r = (float)m_Rng.NextDouble() * sum;
+                int k = 0;
+                for (; k < w.Count - 1; k++) { r -= w[k]; if (r <= 0f) break; }
+                pick.Add(idx[k]); idx.RemoveAt(k); w.RemoveAt(k);
+            }
+            return pick;
+        }
+
+        /// <summary>Sabe que alguien se escondió por acá: revisa algunos escondites (no todos) y una vuelta.</summary>
+        void StartHideSearch(Vector3 center, int heard, bool urgent)
+        {
+            var cfg = Cfg;
+            int n = cfg.searchHidingChecks + (Knows(CreatureDirector.Skill.LockerSearch) ? 1 : 0);
+            var cands = PickHidingCandidates(center, ZoneLayout.Scaled(cfg.hideSearchRadius), n, heard, cfg.heardHideBias);
+            m_Queue.Clear();
+            foreach (var l in cands) m_Queue.Add(new Step { pos = ZoneLayout.LockerFront(l), locker = l });
+            m_Queue.Add(new Step { pos = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(center), 2, m_Rng)), locker = -1 });
+            m_ChaseTarget = NoiseSystem.NoSource;
+            if (cands.Count > 0) { var first = m_Queue[0]; m_Queue.RemoveAt(0); CheckLocker(first.locker, true, urgent); }
+            else NextSearchPoint();
+            SearchInfo = $"duda entre {cands.Count} escondites";
+            LastHideCandidates = cands.Count;
+            CreatureLog.Event($"CRIATURA duda entre escondites: {string.Join(", ", cands.ConvertAll(ZoneLayout.HideName))}");
         }
 
         float SightRange(SenalPlayer p) => Cfg.creatureSightRange * (Knows(CreatureDirector.Skill.DarkSight) && !p.FlashlightOn.Value ? Cfg.darkSightMultiplier : 1f);
@@ -82,7 +141,7 @@ namespace Senal
             m_Goal = ZoneLayout.LockerFront(i);
             m_HasGoal = true;
             CurrentState.Value = State.CheckLocker;
-            SearchInfo = $"revisando armario {i + 1}";
+            SearchInfo = $"revisando {ZoneLayout.HideName(i)}";
         }
 
         /// <summary>Busca de forma ordenada: puntos repartidos en la zona (y armarios si ya aprendió), del más cercano al más lejano.</summary>
@@ -111,8 +170,8 @@ namespace Senal
             var rest = new List<Step>();
             foreach (var c in chosen) rest.Add(new Step { pos = c, locker = -1 });
             if (lockers)
-                for (int i = 0; i < ZoneLayout.Lockers.Count; i++)
-                    if (Vector3.Distance(ZoneLayout.LockerFront(i), Flat(center)) < radius + 4f) rest.Add(new Step { pos = ZoneLayout.LockerFront(i), locker = i });
+                foreach (var i in PickHidingCandidates(center, radius + 4f, Cfg.searchHidingChecks, -1, 1f))
+                    rest.Add(new Step { pos = ZoneLayout.LockerFront(i), locker = i });
             // Orden: siempre el más cercano al anterior.
             var at = first ?? Flat(transform.position);
             while (rest.Count > 0)
@@ -147,11 +206,13 @@ namespace Senal
             Director?.RecordEscape(m_LastHeardPos, dark);
 
             // Ya aprendió que se esconden: espera afuera del armario en vez de irse.
-            if (target != null && target.HiddenIn.Value >= 0 && Knows(CreatureDirector.Skill.WaitOutside))
+            if (Knows(CreatureDirector.Skill.WaitOutside) && m_Rng.NextDouble() < 0.6)
             {
-                int l = target.HiddenIn.Value;
-                var front = ZoneLayout.LockerFront(l);
-                if (Vector3.Distance(front, Flat(m_LastHeardPos)) < 15f)
+                // Apuesta a un escondite cercano (no sabe si acertó) y espera afuera.
+                var guessL = PickHidingCandidates(m_LastHeardPos, ZoneLayout.Scaled(Cfg.hideSearchRadius), 1, -1, 1f);
+                int l = guessL.Count > 0 ? guessL[0] : -1;
+                var front = l >= 0 ? ZoneLayout.LockerFront(l) : Vector3.zero;
+                if (l >= 0)
                 {
                     var away = Flat(transform.position) - front;
                     var spot = front + (away.sqrMagnitude > 0.01f ? away.normalized : Vector3.forward) * 4f;
@@ -159,7 +220,7 @@ namespace Senal
                     if (!ZoneLayout.Walkable(sc.x, sc.y, 0)) spot = front;
                     SetInvestigate(spot);
                     m_ForceAmbush = true;
-                    SearchInfo = $"espera afuera del armario {l + 1}";
+                    SearchInfo = $"apuesta a {ZoneLayout.HideName(l)} y espera afuera";
                     DebugText = "perdió el rastro: espera afuera";
                     return;
                 }
@@ -339,6 +400,7 @@ namespace Senal
                 Director?.Dispose();
                 Director = new CreatureDirector(m_Rng);
                 m_GraceUntil = Time.time + Cfg.creatureGraceSeconds;
+                m_NextRaidAt = m_GraceUntil + Cfg.raidMinNightSeconds;
                 PickWander();
             }
         }
@@ -409,6 +471,7 @@ namespace Senal
             m_KillCooldown -= dt;
             bool grace = Time.time < m_GraceUntil;
             Director?.Tick(this, grace, dt);
+            if (RaidThink(gs, dt, grace)) return;
             // Si en pleno respiro se dio vuelta porque la tocaron, lo corre un momento y vuelve a irse.
             if (m_ReengagedAt > 0f && Time.time - m_ReengagedAt > cfg.relaxChaseMaxSeconds)
             {
@@ -470,10 +533,12 @@ namespace Senal
                     int l = p.HiddenIn.Value;
                     if (!p.Alive.Value || l < 0 || p.HoldingBreath.Value) continue;
                     if (CurrentState.Value == State.CheckLocker && m_CheckLocker == l) continue;
-                    if (Vector3.Distance(ZoneLayout.LockerFront(l), Flat(transform.position)) < cfg.lockerHearRange)
+                    if (p.Crawling.Value) continue;
+                    float hear = cfg.lockerHearRange * (ZoneLayout.LockerKind(l) == ZoneLayout.HideKind.Table ? 1.3f : 1f);
+                    if (Vector3.Distance(ZoneLayout.LockerFront(l), Flat(transform.position)) < hear)
                     {
                         CheckLocker(l, m_Queue.Count > 0, true);
-                        DebugText = $"oyó respirar en el armario {l + 1}";
+                        DebugText = $"oyó respirar en {ZoneLayout.HideName(l)}";
                         break;
                     }
                 }
@@ -508,9 +573,12 @@ namespace Senal
                 {
                     // Ruido adentro de un armario: va a revisarlo.
                     int l = src.HiddenIn.Value;
-                    if (!(prevSt == State.CheckLocker && m_CheckLocker == l))
+                    bool alreadyOnIt = (prevSt == State.CheckLocker && m_CheckLocker == l) || m_Queue.Exists(s => s.locker == l);
+                    if (!alreadyOnIt)
                     {
-                        if (d < 12f) { CheckLocker(l, m_Queue.Count > 0, true); DebugText = $"oyó algo en el armario {l + 1}"; }
+                        // Un jadeo bien cerca se ubica; cualquier otro ruido sólo dice "por acá".
+                        if (best.kind == NoiseKind.Voice && d < cfg.lockerHearRange * 2f) { CheckLocker(l, m_Queue.Count > 0, true); DebugText = $"oyó jadear en {ZoneLayout.HideName(l)}"; }
+                        else if (d < 12f && !src.Crawling.Value) { StartHideSearch(guess, l, true); DebugText = "oyó algo entre los escondites"; }
                         else if (prevSt != State.Chase) SetInvestigate(guess);
                     }
                 }
@@ -691,16 +759,18 @@ namespace Senal
                             if (look.sqrMagnitude > 0.01f) transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(look), 300f * dt);
                             if (m_CheckTimer < 0f)
                             {
-                                m_CheckTimer = cfg.lockerCheckSeconds;
+                                var hk = ZoneLayout.LockerKind(m_CheckLocker);
+                                m_CheckTimer = cfg.lockerCheckSeconds * (hk == ZoneLayout.HideKind.Table ? 0.7f : 1f);
                                 gs.PlayLockerRpc(m_CheckLocker);
                             }
                             m_CheckTimer -= dt;
                             if (m_CheckTimer <= 0f)
                             {
                                 var occ = gs.LockerOccupant(m_CheckLocker);
+                                if (occ != null && occ.Crawling.Value) occ = null; // se le escapó gateando
                                 if (occ != null)
                                 {
-                                    gs.Kill(occ, "fue sacado del armario por la criatura.");
+                                    gs.Kill(occ, $"fue sacado de {ZoneLayout.HideName(m_CheckLocker)} por la criatura.");
                                     m_KillCooldown = 2.5f;
                                     m_Queue.Clear();
                                     SetInvestigate(transform.position);
@@ -785,6 +855,214 @@ namespace Senal
             m_HasGoal = true;
             m_Queue.Clear();
             SearchInfo = "";
+        }
+
+        // ================= ataque al búnker (host) =================
+        enum Raid { None, GoingToBunker, Approach, Scratch, Inside }
+        Raid m_Raid;
+        int m_RaidSide;
+        float m_NextRaidAt, m_RaidCheck, m_RaidStarted, m_RaidTimer, m_RaidStep, m_RaidHold, m_RaidQuiet, m_RaidSwitchAt;
+        /// <summary>(Banco) Cuántos ataques empezó, cuántos frenaron, cuántos mataron y cuántos atrajo el campo.</summary>
+        public int Raids, RaidsRepelled, RaidKills, RaidLures;
+        public bool RaidActive => m_Raid != Raid.None;
+        public bool RaidAtHatch => m_Raid == Raid.Scratch;
+        /// <summary>(Banco) De qué lado está rascando, para el Operador simulado (que "escucha" con error).</summary>
+        public int RaidSide => m_Raid == Raid.Scratch || m_Raid == Raid.Approach ? m_RaidSide : -1;
+        public void BenchRaidNow() { m_NextRaidAt = 0f; StartRaid("banco de pruebas"); }
+
+        static Vector3 SCell => ZoneLayout.CellCenter(ZoneLayout.Find('S'));
+
+        void Warp(Vector3 pos)
+        {
+            pos.y = 0f;
+            transform.position = pos;
+            var nt = GetComponent<Unity.Netcode.Components.NetworkTransform>();
+            if (nt != null && IsSpawned) nt.Teleport(pos, transform.rotation, transform.localScale);
+            m_Path.Clear();
+            m_PathGoalCell = new Vector2Int(-99, -99);
+        }
+
+        /// <summary>Devuelve true si el ataque al búnker se ocupa de este cuadro (el resto de la IA no corre).</summary>
+        bool RaidThink(GameState gs, float dt, bool grace)
+        {
+            var cfg = Cfg;
+            if (m_Raid == Raid.None)
+            {
+                m_RaidCheck -= dt;
+                if (m_RaidCheck > 0f) return false;
+                m_RaidCheck = 1f;
+                if (!cfg.bunkerRaidsEnabled || grace || !gs.NeedsOperator.Value || Time.time < m_NextRaidAt) return false;
+                var op = SenalPlayer.Find(gs.OperatorId.Value);
+                if (op == null || !op.Alive.Value || Vector3.Distance(op.transform.position, ZoneLayout.BunkerOrigin) > 15f) return false;
+                var st = CurrentState.Value;
+                if (st == State.Chase || st == State.CheckLocker || st == State.Pound) return false;
+                bool noisy = gs.OperatorNoise >= cfg.raidOperatorNoiseThreshold;
+                bool calm = Director == null || Director.BoredFor >= cfg.raidCalmSeconds;
+                if (noisy || (calm && Roll(cfg.raidCalmChancePerSecond))) StartRaid(noisy ? "el Operador hizo mucho ruido" : "el campo está tranquilo");
+                return false;
+            }
+            if (m_Raid == Raid.GoingToBunker)
+            {
+                // Camina hasta la salida del búnker; si algo la distrae en el camino, se olvida.
+                bool still = CurrentState.Value == State.Investigate && Vector3.Distance(Flat(m_Goal), Flat(SCell)) < 1f;
+                if (!still)
+                {
+                    m_Raid = Raid.None;
+                    m_NextRaidAt = Time.time + 40f;
+                    CreatureLog.Event("BUNKER la criatura se distrajo camino al búnker");
+                    return false;
+                }
+                if (Vector3.Distance(Flat(transform.position), Flat(SCell)) < 2.5f || Time.time - m_RaidStarted > 50f) BeginRaid(gs);
+                return false;
+            }
+
+            var opr = SenalPlayer.Find(gs.OperatorId.Value);
+            if (opr == null || !opr.Alive.Value) { EndRaid(gs, "no quedó nadie en el búnker", null); return true; }
+
+            // Un ruido fuerte en el campo la hace volver.
+            m_Noises.Clear();
+            NoiseSystem.Drain(m_Noises);
+            foreach (var n in m_Noises)
+            {
+                if (!ZoneLayout.InZone(n.position) || n.kind == NoiseKind.Siren || n.kind == NoiseKind.RadioSpeaker || n.kind == NoiseKind.Test) continue;
+                var src = n.sourceClientId != NoiseSystem.NoSource ? SenalPlayer.Find(n.sourceClientId) : null;
+                bool field = src != null ? src.Alive.Value && !src.IsOperatorRole && n.loudness >= cfg.raidLureLoudness
+                                         : n.kind == NoiseKind.Bang && n.loudness >= Mathf.Max(cfg.raidLureLoudness, 0.8f);
+                if (!field) continue;
+                RaidLures++;
+                EndRaid(gs, "un ruido en el campo la hizo volver", n.position);
+                return true;
+            }
+
+            var hatch = GameState.HatchPos(m_RaidSide);
+            switch (m_Raid)
+            {
+                case Raid.Approach:
+                    {
+                        m_RaidTimer -= dt;
+                        m_RaidStep -= dt;
+                        float k = 1f - Mathf.Clamp01(m_RaidTimer / cfg.raidApproachSeconds);
+                        var far = hatch + new Vector3(m_RaidSide == 0 ? -7f : 7f, 0f, -12f);
+                        var near = hatch + new Vector3(0f, 0f, -1.3f);
+                        if (m_RaidStep <= 0f)
+                        {
+                            m_RaidStep = 0.6f;
+                            gs.PlayRaidSoundRpc(0, Vector3.Lerp(far, near, k) + Vector3.up * 0.3f, 0.6f + 0.4f * k);
+                        }
+                        if (m_RaidTimer <= 0f)
+                        {
+                            m_Raid = Raid.Scratch;
+                            m_RaidTimer = cfg.raidScratchSeconds;
+                            m_RaidHold = 0f; m_RaidQuiet = 0f; m_RaidStep = 0f;
+                            m_RaidSwitchAt = Roll(cfg.raidSwitchChance) ? Time.time + 4f + (float)m_Rng.NextDouble() * 3f : -1f;
+                            gs.RaidAlert.Value = true;
+                            DebugText = $"rasca la compuerta {GameState.HatchName(m_RaidSide)}";
+                        }
+                        break;
+                    }
+                case Raid.Scratch:
+                    {
+                        m_RaidTimer -= dt;
+                        m_RaidStep -= dt;
+                        if (m_RaidStep <= 0f)
+                        {
+                            m_RaidStep = 0.75f;
+                            bool hit = Roll(0.2f);
+                            gs.PlayRaidSoundRpc(hit ? (byte)2 : (byte)1, hatch + new Vector3(0f, 1f, -0.4f), hit ? 0.9f : 1f);
+                        }
+                        m_RaidHold = gs.HatchClosed.Value == m_RaidSide ? m_RaidHold + dt : 0f;
+                        bool quiet = gs.BunkerSilent.Value && Time.time - gs.LastBunkerNoise > 1f;
+                        m_RaidQuiet = quiet ? m_RaidQuiet + dt : 0f;
+                        if (m_RaidHold >= cfg.raidHatchHoldSeconds) { Repelled(gs, $"la compuerta {GameState.HatchName(m_RaidSide)} aguantó"); return true; }
+                        if (m_RaidQuiet >= cfg.raidSilenceSeconds) { Repelled(gs, "silencio total: perdió el interés"); return true; }
+                        if (m_RaidSwitchAt > 0f && Time.time >= m_RaidSwitchAt)
+                        {
+                            // Se cambia de compuerta: unos pasos cruzando por afuera.
+                            m_RaidSwitchAt = -1f;
+                            m_RaidSide = 1 - m_RaidSide;
+                            m_RaidHold = 0f;
+                            m_RaidTimer = Mathf.Max(m_RaidTimer, 7f);
+                            gs.PlayRaidSoundRpc(0, ZoneLayout.BunkerOrigin + new Vector3(0f, 0.3f, -6.5f), 0.9f);
+                            gs.PlayRaidSoundRpc(0, GameState.HatchPos(m_RaidSide) + new Vector3(0f, 0.3f, -1.3f), 1f);
+                            DebugText = $"se pasó a la compuerta {GameState.HatchName(m_RaidSide)}";
+                            CreatureLog.Event($"BUNKER se pasó a la compuerta {GameState.HatchName(m_RaidSide)}");
+                        }
+                        if (m_RaidTimer <= 0f)
+                        {
+                            if (gs.HatchClosed.Value == m_RaidSide) { Repelled(gs, "la compuerta aguantó hasta el final"); return true; }
+                            m_Raid = Raid.Inside;
+                            m_RaidTimer = 1.8f;
+                            gs.RaidAlert.Value = false;
+                            Warp(hatch + new Vector3(0f, 0f, 0.8f));
+                            gs.PlayRaidSoundRpc(3, hatch + Vector3.up, 1f);
+                            DebugText = "entró al búnker";
+                            CreatureLog.Event($"BUNKER entró por la compuerta {GameState.HatchName(m_RaidSide)}");
+                        }
+                        break;
+                    }
+                case Raid.Inside:
+                    {
+                        m_RaidTimer -= dt;
+                        var to = Flat(opr.transform.position) - Flat(transform.position);
+                        if (to.sqrMagnitude > 0.01f) transform.rotation = Quaternion.LookRotation(to);
+                        transform.position += Vector3.ClampMagnitude(to, cfg.creatureChaseSpeed * dt);
+                        if (to.magnitude < 1.4f || m_RaidTimer <= 0f)
+                        {
+                            gs.Kill(opr, "fue arrastrado lejos de la consola por la criatura.");
+                            RaidKills++;
+                            EndRaid(gs, "mató al Operador", null);
+                        }
+                        break;
+                    }
+            }
+            m_LastSpeed = 0f;
+            return true;
+        }
+
+        void StartRaid(string why)
+        {
+            Raids++;
+            m_Raid = Raid.GoingToBunker;
+            m_RaidStarted = Time.time;
+            m_Queue.Clear();
+            SetInvestigate(SCell);
+            DebugText = "va al búnker";
+            SearchInfo = why;
+            CreatureLog.Event($"BUNKER la criatura va al búnker: {why}");
+        }
+
+        void BeginRaid(GameState gs)
+        {
+            m_Raid = Raid.Approach;
+            m_RaidSide = m_Rng.Next(2);
+            m_RaidTimer = Cfg.raidApproachSeconds;
+            m_RaidStep = 0f;
+            gs.ResetOperatorNoise();
+            m_ChaseTarget = NoiseSystem.NoSource;
+            Warp(GameState.HatchPos(m_RaidSide) + new Vector3(m_RaidSide == 0 ? -7f : 7f, 0f, -12f));
+            CurrentState.Value = State.BunkerRaid;
+            DebugText = $"se acerca al búnker por la {GameState.HatchName(m_RaidSide)}";
+            CreatureLog.Event($"BUNKER se acerca por la compuerta {GameState.HatchName(m_RaidSide)}");
+        }
+
+        void Repelled(GameState gs, string why)
+        {
+            RaidsRepelled++;
+            gs.PlayRaidSoundRpc(2, GameState.HatchPos(m_RaidSide) + new Vector3(0f, 1f, -0.4f), 1f);
+            EndRaid(gs, why, null);
+        }
+
+        void EndRaid(GameState gs, string why, Vector3? lure)
+        {
+            m_Raid = Raid.None;
+            m_NextRaidAt = Time.time + Cfg.raidCooldownSeconds;
+            gs.RaidAlert.Value = false;
+            gs.ResetOperatorNoise();
+            CreatureLog.Event($"BUNKER fin del ataque: {why}");
+            Warp(SCell);
+            if (lure.HasValue) { SetInvestigate(lure.Value); SetHeard(lure.Value); }
+            else PickWander();
+            DebugText = why;
         }
 
         void SetInvestigate(Vector3 pos)

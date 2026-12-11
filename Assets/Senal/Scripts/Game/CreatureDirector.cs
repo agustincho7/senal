@@ -51,9 +51,19 @@ namespace Senal
             }
         }
 
+        /// <summary>Cuántas veces se escondieron en cada tipo de escondite (armario, mesa, conducto).</summary>
+        readonly int[] m_KindUses = new int[3];
+        /// <summary>Qué parte de los escondites usados fueron de este tipo (0 a 1): sesga dónde busca.</summary>
+        public float KindShare(ZoneLayout.HideKind k)
+        {
+            int total = m_KindUses[0] + m_KindUses[1] + m_KindUses[2];
+            return total < 2 ? 0f : m_KindUses[(int)k] / (float)total;
+        }
+
         public void RecordHide(int locker)
         {
             Hides++;
+            if (locker >= 0 && locker < ZoneLayout.Lockers.Count) m_KindUses[(int)ZoneLayout.LockerKind(locker)]++;
             LockerUses.TryGetValue(locker, out int u);
             LockerUses[locker] = u + 1;
             if (Hides >= Cfg.learnHidesForLockerSearch) Learn(Skill.LockerSearch);

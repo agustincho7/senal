@@ -28,7 +28,15 @@ namespace Senal
                     var r = new Rect(origin.x + x * px, origin.y + y * px, px, px);
                     if (c == '#') Ui.Fill(r, new Color(0.3f, 0.36f, 0.3f));
                     else if (c == 'o') Ui.Fill(r, new Color(0.22f, 0.2f, 0.12f));
-                    else if (c == 'H') { Ui.Fill(r, new Color(0.12f, 0.12f, 0.12f)); Ui.Fill(new Rect(r.x + r.width * 0.3f, r.y + r.height * 0.3f, r.width * 0.4f, r.height * 0.4f), new Color(0.4f, 0.5f, 0.45f)); }
+                    else if (ZoneLayout.HideChars.IndexOf(c) >= 0)
+                    {
+                        // Escondites: armario (cuadrado), mesa (franja), conducto (rejilla chica).
+                        Ui.Fill(r, new Color(0.12f, 0.12f, 0.12f));
+                        var col = new Color(0.4f, 0.5f, 0.45f);
+                        if (c == 'H') Ui.Fill(new Rect(r.x + r.width * 0.3f, r.y + r.height * 0.3f, r.width * 0.4f, r.height * 0.4f), col);
+                        else if (c == 'U') Ui.Fill(new Rect(r.x + r.width * 0.15f, r.y + r.height * 0.4f, r.width * 0.7f, r.height * 0.2f), col);
+                        else Ui.Fill(new Rect(r.x + r.width * 0.35f, r.y + r.height * 0.35f, r.width * 0.3f, r.height * 0.3f), new Color(0.55f, 0.5f, 0.3f));
+                    }
                     else Ui.Fill(r, new Color(0.05f, 0.08f, 0.05f));
                 }
             }

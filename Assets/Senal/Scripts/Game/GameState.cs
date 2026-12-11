@@ -62,6 +62,12 @@ namespace Senal
         public NetworkList<PieceState> Pieces;
         /// <summary>Si los de campo dependen del Operador esta noche (hay Operador y está activado en la config).</summary>
         public NetworkVariable<bool> NeedsOperator = new NetworkVariable<bool>(false);
+        /// <summary>Compuerta del búnker cerrada: -1 ninguna, 0 izquierda, 1 derecha. Cerrada corta radio y cámaras.</summary>
+        public NetworkVariable<int> HatchClosed = new NetworkVariable<int>(-1);
+        /// <summary>Modo silencio del búnker: todo apagado (luces, radio, cámaras).</summary>
+        public NetworkVariable<bool> BunkerSilent = new NetworkVariable<bool>(false);
+        /// <summary>Algo está rascando una compuerta (aviso en la consola, sin decir cuál).</summary>
+        public NetworkVariable<bool> RaidAlert = new NetworkVariable<bool>(false);
         /// <summary>Quién está esperando en la antena que el Operador ingrese el código (o MaxValue).</summary>
         public NetworkVariable<ulong> PendingCarrier = new NetworkVariable<ulong>(ulong.MaxValue);
         public NetworkVariable<float> PendingUntil = new NetworkVariable<float>(0f);
@@ -141,8 +147,32 @@ namespace Senal
         public bool IsNight => CurrentPhase.Value == Phase.Night;
         public bool FuseOk(FuseFlags f) => (BlownFuses.Value & (int)f) == 0;
         public bool HasPower => Power.Value > 0.01f;
-        public bool CamerasOnline => HasPower && FuseOk(FuseFlags.Cameras);
-        public bool OperatorRadioOnline => HasPower && FuseOk(FuseFlags.Radio);
+        public bool CamerasOnline => HasPower && FuseOk(FuseFlags.Cameras) && !BunkerSealed;
+        public bool OperatorRadioOnline => HasPower && FuseOk(FuseFlags.Radio) && !BunkerSealed;
+        /// <summary>Con una compuerta cerrada o en silencio, el búnker queda incomunicado.</summary>
+        public bool BunkerSealed => IsNight && (HatchClosed.Value >= 0 || BunkerSilent.Value);
+        /// <summary>El Operador murió (o se fue) y nadie tomó la consola.</summary>
+        public bool ConsoleEmpty => IsNight && NeedsOperator.Value && OperatorId.Value == ulong.MaxValue;
+        public static string HatchName(int i) => i == 0 ? "izquierda" : "derecha";
+        /// <summary>Compuertas del búnker (posición local respecto a BunkerOrigin), vistas desde la consola.</summary>
+        public static Vector3 HatchLocal(int i) => new Vector3(i == 0 ? -4.5f : 4.5f, 0f, -5f);
+        public static Vector3 HatchPos(int i) => ZoneLayout.BunkerOrigin + HatchLocal(i);
+
+        // ---- ruido del Operador (lo que atrae a la criatura al búnker) ----
+        /// <summary>(Host) Ruido acumulado del Operador; baja solo con el tiempo.</summary>
+        public float OperatorNoise { get; private set; }
+        /// <summary>(Host) Última vez que el búnker hizo ruido (rompe el silencio).</summary>
+        public float LastBunkerNoise { get; private set; } = -999f;
+        public void AddOperatorNoise(float v)
+        {
+            if (!IsServer || !IsNight) return;
+            OperatorNoise += v;
+            LastBunkerNoise = Time.time;
+        }
+        public void ResetOperatorNoise() => OperatorNoise = 0f;
+
+        /// <summary>(Host) Lo usa el Operador-bot: sus acciones pasan como si las hiciera el Operador.</summary>
+        internal static bool BotOperatorCall;
         public bool IsDoorClosed(int i) => (DoorsClosed.Value & (1 << i)) != 0;
         public bool IsOperator(ulong clientId) => OperatorId.Value == clientId;
         public bool HasPending => PendingCarrier.Value != ulong.MaxValue;
@@ -211,7 +241,56 @@ namespace Senal
         }
 
         // ================= RPCs del Operador =================
-        bool SenderIsOperator(RpcParams p) => IsNight && p.Receive.SenderClientId == OperatorId.Value;
+        bool SenderIsOperator(RpcParams p) => IsNight && (p.Receive.SenderClientId == OperatorId.Value || (BotOperatorCall && IsServer));
+
+        float m_HatchCooldown;
+
+        /// <summary>Cerrar una compuerta (-1 abre). Sólo una a la vez: cerrar una abre la otra.</summary>
+        [Rpc(SendTo.Server)]
+        public void SetHatchRpc(int side, RpcParams p = default)
+        {
+            if (!SenderIsOperator(p) || side < -1 || side > 1 || side == HatchClosed.Value) return;
+            if (Time.time < m_HatchCooldown) return;
+            m_HatchCooldown = Time.time + 0.8f;
+            int was = HatchClosed.Value;
+            HatchClosed.Value = side;
+            AddOperatorNoise(0.3f);
+            CreatureLog.Event(side >= 0 ? $"OPERADOR cerró la compuerta {HatchName(side)}" : $"OPERADOR abrió la compuerta {HatchName(was)}");
+            PlaySlamRpc(HatchPos(side >= 0 ? side : was) + Vector3.up);
+        }
+
+        /// <summary>Modo silencio: apaga todo en el búnker. Al prenderlo hace un clic, nada más.</summary>
+        [Rpc(SendTo.Server)]
+        public void SetSilentRpc(bool on, RpcParams p = default)
+        {
+            if (!SenderIsOperator(p) || BunkerSilent.Value == on) return;
+            BunkerSilent.Value = on;
+            if (!on) AddOperatorNoise(0.1f);
+            CreatureLog.Event(on ? "OPERADOR apagó todo (silencio)" : "OPERADOR volvió a prender todo");
+        }
+
+        /// <summary>Un jugador de campo vuelve por la escotilla del punto de salida y toma la consola vacía.</summary>
+        [Rpc(SendTo.Server)]
+        public void TakeConsoleRpc(RpcParams p = default) => TakeConsole(SenalPlayer.Find(p.Receive.SenderClientId));
+
+        public void TakeConsole(SenalPlayer me)
+        {
+            if (me == null || !ConsoleEmpty || !me.Alive.Value || me.HiddenIn.Value >= 0) return;
+            var s = ZoneLayout.CellCenter(ZoneLayout.Find('S'));
+            if (Vector3.Distance(Flat(me.transform.position), Flat(s)) > Cfg.interactDistance + 2.5f) return;
+            int othersAlive = 0;
+            foreach (var pl in SenalPlayer.All) if (pl != me && pl.Alive.Value && !pl.IsOperatorRole) othersAlive++;
+            if (othersAlive == 0) { AnnounceTo(me, "Sos el último afuera: si bajás, nadie junta las piezas."); return; }
+            DropCarried(me.Id, me.transform.position);
+            me.CarriedPiece.Value = -1;
+            if (PendingCarrier.Value == me.Id) ClearPending();
+            OperatorId.Value = me.Id;
+            HatchClosed.Value = -1;
+            BunkerSilent.Value = false;
+            me.TeleportOwnerRpc(OperatorSpot, 0f);
+            CreatureLog.Event($"CONSOLA {me.DisplayName} bajó al búnker y es el nuevo Operador");
+            Announce($"{me.DisplayName} bajó al búnker: es el nuevo Operador.", false);
+        }
 
         [Rpc(SendTo.Server)]
         public void ToggleDoorRpc(int door, RpcParams p = default)
@@ -224,6 +303,7 @@ namespace Senal
             m_DoorCooldown[door] = Time.time + Cfg.doorCooldown;
             Power.Value -= Cfg.doorCost;
             DoorsClosed.Value ^= 1 << door;
+            AddOperatorNoise(0.25f);
             CreatureLog.Event($"OPERADOR {(IsDoorClosed(door) ? "cerró" : "abrió")} {ZoneLayout.DoorNames[door]}");
             var pos = ZoneLayout.CellCenter(ZoneLayout.Doors[door]);
             bool closing = IsDoorClosed(door);
@@ -242,6 +322,7 @@ namespace Senal
             if (Power.Value < Cfg.sirenCost) { Announce("No hay energía para la sirena.", true); return; }
             Power.Value -= Cfg.sirenCost;
             ActiveSiren.Value = siren;
+            AddOperatorNoise(1.2f);
             CreatureLog.Event($"OPERADOR sirena {ZoneLayout.SirenNames[siren]}");
             m_SirenTimer = Cfg.sirenDuration;
             m_SirenNoiseTimer = 0f;
@@ -277,6 +358,7 @@ namespace Senal
             ps.revealUntil = NightTime.Value + Cfg.markDuration;
             CreatureLog.Event($"OPERADOR baliza en la pieza {piece + 1}");
             Pieces[piece] = ps;
+            AddOperatorNoise(0.2f);
             NoiseSystem.Emit(ps.position, Cfg.markNoise, NoiseKind.Bang);
             PlayBeaconRpc(ps.position + Vector3.up);
         }
@@ -358,12 +440,12 @@ namespace Senal
             if (me == null || !IsNight || !me.Alive.Value || me.IsOperatorRole) return;
             if (me == null || i < 0 || i >= ZoneLayout.Lockers.Count || me.HiddenIn.Value >= 0) return;
             if (Vector3.Distance(Flat(me.transform.position), ZoneLayout.LockerFront(i)) > 2.6f) return;
-            if (LockerOccupant(i) != null) { AnnounceTo(me, "Ese armario está ocupado."); return; }
+            if (LockerOccupant(i) != null) { AnnounceTo(me, "Ese escondite está ocupado."); return; }
             me.HiddenIn.Value = i;
-            CreatureLog.Event($"ARMARIO {me.DisplayName} se metió en el armario {i + 1}");
+            CreatureLog.Event($"ESCONDITE {me.DisplayName} se metió en {ZoneLayout.HideName(i)}");
             me.TeleportOwnerRpc(ZoneLayout.LockerPos(i), ZoneLayout.LockerYaw(i));
             PlayLockerRpc(i);
-            NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.Id);
+            NoiseSystem.Emit(ZoneLayout.LockerFront(i), HideNoise(i), NoiseKind.Door, me.Id);
             var c = CreatureAI.Instance;
             if (c != null) c.OnPlayerHid(me, i);
         }
@@ -374,12 +456,57 @@ namespace Senal
         public void ExitLocker(SenalPlayer me)
         {
             if (me == null || me.HiddenIn.Value < 0) return;
+            if (me.Crawling.Value) return; // gateando no se puede salir
             int i = me.HiddenIn.Value;
             me.HiddenIn.Value = -1;
-            CreatureLog.Event($"ARMARIO {me.DisplayName} salió del armario {i + 1}");
+            CreatureLog.Event($"ESCONDITE {me.DisplayName} salió de {ZoneLayout.HideName(i)}");
             me.TeleportOwnerRpc(ZoneLayout.LockerFront(i), ZoneLayout.LockerYaw(i));
             PlayLockerRpc(i);
-            NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.Id);
+            NoiseSystem.Emit(ZoneLayout.LockerFront(i), HideNoise(i), NoiseKind.Door, me.Id);
+        }
+
+        /// <summary>Ruido de meterse/salir: el armario rechina, la mesa casi no suena, la rejilla un poco.</summary>
+        static float HideNoise(int i)
+        {
+            switch (ZoneLayout.LockerKind(i))
+            {
+                case ZoneLayout.HideKind.Table: return 0.12f;
+                case ZoneLayout.HideKind.Vent: return 0.2f;
+                default: return 0.25f;
+            }
+        }
+
+        // ---- conductos ----
+        readonly Dictionary<SenalPlayer, float> m_CrawlEnd = new Dictionary<SenalPlayer, float>();
+
+        [Rpc(SendTo.Server)]
+        public void CrawlVentRpc(RpcParams p = default) => CrawlVent(SenalPlayer.Find(p.Receive.SenderClientId));
+
+        /// <summary>Gatear por el conducto hasta la otra punta. Mientras gatea no lo encuentran en ninguna de las dos.</summary>
+        public void CrawlVent(SenalPlayer me)
+        {
+            if (me == null || !IsNight || !me.Alive.Value || me.HiddenIn.Value < 0 || me.Crawling.Value) return;
+            int from = me.HiddenIn.Value, to = ZoneLayout.VentPartner(from);
+            if (to < 0) return;
+            if (LockerOccupant(to) != null) { AnnounceTo(me, "Hay alguien en la otra punta del conducto."); return; }
+            me.HiddenIn.Value = to;
+            me.Crawling.Value = true;
+            m_CrawlEnd[me] = Time.time + Cfg.ventCrawlSeconds;
+            me.TeleportOwnerRpc(ZoneLayout.LockerPos(to), ZoneLayout.LockerYaw(to));
+            CreatureLog.Event($"CONDUCTO {me.DisplayName} gatea de {ZoneLayout.HideName(from)} a {ZoneLayout.HideName(to)}");
+            // Se oye un raspar metálico en las dos puntas: pista ambigua para la criatura.
+            NoiseSystem.Emit(ZoneLayout.LockerFront(from), Cfg.ventCrawlNoise, NoiseKind.Door, me.Id);
+            NoiseSystem.Emit(ZoneLayout.LockerFront(to), Cfg.ventCrawlNoise * 0.7f, NoiseKind.Door, me.Id);
+        }
+
+        void UpdateCrawling()
+        {
+            if (m_CrawlEnd.Count == 0) return;
+            List<SenalPlayer> done = null;
+            foreach (var kv in m_CrawlEnd)
+                if (kv.Key == null || Time.time >= kv.Value || !kv.Key.Alive.Value || kv.Key.HiddenIn.Value < 0) (done ??= new List<SenalPlayer>()).Add(kv.Key);
+            if (done == null) return;
+            foreach (var p in done) { if (p != null) p.Crawling.Value = false; m_CrawlEnd.Remove(p); }
         }
 
         /// <summary>Se le acabó el aire adentro del armario.</summary>
@@ -612,6 +739,13 @@ namespace Senal
         }
 
         [Rpc(SendTo.ClientsAndHost)]
+        public void PlayRaidSoundRpc(byte kind, Vector3 pos, float volume)
+        {
+            var clip = kind == 0 ? Procedural.FootstepClip : kind == 1 ? Procedural.ScratchClip : kind == 2 ? Procedural.BangClip : Procedural.SlamClip;
+            WorldBuilder.PlayOneShot3D(clip, pos, volume);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
         void PlaySlamRpc(Vector3 pos)
         {
             WorldBuilder.PlayOneShot3D(Procedural.SlamClip, pos, 1f);
@@ -749,6 +883,11 @@ namespace Senal
             ClearPending();
             m_MarkCooldownUntil = 0f;
             DoorsClosed.Value = needsOp && cfg.doorsStartClosed ? 7 : 0;
+            HatchClosed.Value = -1;
+            BunkerSilent.Value = false;
+            RaidAlert.Value = false;
+            OperatorNoise = 0f;
+            LastBunkerNoise = -999f;
 
             // Sorteo de piezas: algunas detrás de puertas, para que haga falta el Operador.
             var all = ZoneLayout.FindAll('p');
@@ -839,8 +978,20 @@ namespace Senal
         {
             if (!IsServer || !player.Alive.Value) return;
             if (player.BenchImmortal) { CreatureLog.Event($"(inmortal) {player.DisplayName} habría muerto: {cause}"); return; }
+            bool wasOperator = player.IsOperatorRole;
             player.Alive.Value = false;
             CreatureLog.Event($"MUERTE {player.DisplayName} {cause}");
+            if (wasOperator)
+            {
+                // La consola queda vacía: cualquiera de campo puede volver a tomarla.
+                OperatorId.Value = ulong.MaxValue;
+                HatchClosed.Value = -1;
+                BunkerSilent.Value = false;
+                RaidAlert.Value = false;
+                // Su fantasma sale a la zona por la escotilla: desde ahí puede seguir susurrando por radio.
+                player.TeleportOwnerRpc(ZoneLayout.CellCenter(ZoneLayout.Find('S')) + Vector3.up * 1.5f, 0f);
+                Announce("La consola quedó vacía: alguien tiene que volver al búnker por la escotilla de la salida.", false);
+            }
             player.HiddenIn.Value = -1;
             DropCarried(player.Id, player.transform.position);
             player.CarriedPiece.Value = -1;
@@ -966,6 +1117,8 @@ namespace Senal
             }
 
             UpdateDrone(cfg, dt);
+            UpdateCrawling();
+            OperatorNoise *= Mathf.Exp(-dt / 60f);
 
             // Antena esperando código: se cancela si el que espera se aleja, muere o se acaba el tiempo.
             if (HasPending)

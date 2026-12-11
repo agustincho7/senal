@@ -43,6 +43,8 @@ namespace Senal
 
         /// <summary>Armario donde está escondido (-1 ninguno). Lo decide el host.</summary>
         public NetworkVariable<int> HiddenIn = new NetworkVariable<int>(-1);
+        /// <summary>Gateando por un conducto (unos segundos): no se puede salir ni lo encuentran.</summary>
+        public NetworkVariable<bool> Crawling = new NetworkVariable<bool>(false);
         public NetworkVariable<bool> HoldingBreath = new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
         /// <summary>(Dueño) Aire que queda, de 0 a 1.</summary>
         public float Breath { get; private set; } = 1f;
@@ -243,17 +245,22 @@ namespace Senal
             bool input = !UiBlocksInput && !SpectatorCam.Active;
 
             bool hidden = alive && HiddenIn.Value >= 0;
+            var hideKind = hidden ? ZoneLayout.LockerKind(HiddenIn.Value) : ZoneLayout.HideKind.Locker;
             if (hidden && m_LastHidden != HiddenIn.Value) m_HideYawBase = ZoneLayout.LockerYaw(HiddenIn.Value);
             m_LastHidden = hidden ? HiddenIn.Value : -1;
+            // Bajo una mesa o en un conducto se mira desde el piso.
+            float eye = !hidden ? 1.6f : hideKind == ZoneLayout.HideKind.Table ? 0.45f : hideKind == ZoneLayout.HideKind.Vent ? 0.35f : 1.6f;
+            if (Mathf.Abs(m_Head.localPosition.y - eye) > 0.01f) m_Head.localPosition = new Vector3(0f, eye, 0f);
             if (input)
             {
                 var md = Inp.MouseDelta * Cfg.mouseSensitivity;
                 if (hidden)
                 {
-                    // Por la rendija se mira poco para los costados.
+                    // Por la rendija se mira poco para los costados; bajo la mesa, un poco más.
+                    float lim = hideKind == ZoneLayout.HideKind.Table ? 60f : hideKind == ZoneLayout.HideKind.Vent ? 25f : 35f;
                     float yaw = Mathf.DeltaAngle(m_HideYawBase, transform.eulerAngles.y + md.x);
-                    transform.rotation = Quaternion.Euler(0f, m_HideYawBase + Mathf.Clamp(yaw, -35f, 35f), 0f);
-                    m_Pitch = Mathf.Clamp(m_Pitch - md.y, -20f, 20f);
+                    transform.rotation = Quaternion.Euler(0f, m_HideYawBase + Mathf.Clamp(yaw, -lim, lim), 0f);
+                    m_Pitch = Mathf.Clamp(m_Pitch - md.y, -20f, hideKind == ZoneLayout.HideKind.Table ? 8f : 20f);
                 }
                 else
                 {
@@ -323,7 +330,8 @@ namespace Senal
                     if (m_OutOfBreath && Breath > 0.35f) m_OutOfBreath = false;
                 }
                 if (HoldingBreath.Value != hold) HoldingBreath.Value = hold;
-                if (input && Inp.Down(KeyCode.E) && gh != null) gh.ExitLockerRpc();
+                if (input && !Crawling.Value && Inp.Down(KeyCode.E) && gh != null) gh.ExitLockerRpc();
+                if (input && !Crawling.Value && hideKind == ZoneLayout.HideKind.Vent && Inp.Down(KeyCode.Q) && gh != null) gh.CrawlVentRpc();
                 return;
             }
             if (HoldingBreath.Value) HoldingBreath.Value = false;
@@ -361,6 +369,10 @@ namespace Senal
                         break;
                     case InteractKind.Locker:
                         if (!IsOperatorRole) gs.EnterLockerRpc(Focus.index);
+                        break;
+                    case InteractKind.Hatch:
+                        if (Focus.index == 2) { if (!IsOperatorRole) gs.TakeConsoleRpc(); }
+                        else if (IsOperatorRole) gs.SetHatchRpc(gs.HatchClosed.Value == Focus.index ? -1 : Focus.index);
                         break;
                 }
             }
