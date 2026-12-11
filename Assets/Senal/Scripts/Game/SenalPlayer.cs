@@ -28,6 +28,14 @@ namespace Senal
         public NetworkVariable<bool> Alive = new NetworkVariable<bool>(true);
         public NetworkVariable<int> CarriedPiece = new NetworkVariable<int>(-1);
         public NetworkVariable<bool> FlashlightOn = new NetworkVariable<bool>(true, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+        /// <summary>Armario donde está escondido (-1 ninguno). Lo decide el host.</summary>
+        public NetworkVariable<int> HiddenIn = new NetworkVariable<int>(-1);
+        public NetworkVariable<bool> HoldingBreath = new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+        /// <summary>(Dueño) Aire que queda, de 0 a 1.</summary>
+        public float Breath { get; private set; } = 1f;
+        bool m_OutOfBreath;
+        float m_HideYawBase;
+        int m_LastHidden = -1;
         public NetworkVariable<int> Firecrackers = new NetworkVariable<int>(0);
         public NetworkVariable<float> LookPitch = new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
 
@@ -196,8 +204,8 @@ namespace Senal
             bool localAlive = Local == null || Local.Alive.Value;
 
             // Los muertos no se ven (salvo para otros muertos, como fantasmas).
-            if (!IsOwner) m_Body.SetActive(alive || !localAlive);
-            m_Flashlight.enabled = FlashlightOn.Value && alive && !FlickerOff();
+            if (!IsOwner) m_Body.SetActive((alive && HiddenIn.Value < 0) || !localAlive);
+            m_Flashlight.enabled = FlashlightOn.Value && alive && HiddenIn.Value < 0 && !FlickerOff();
             m_CarryVisual.SetActive(alive && CarriedPiece.Value >= 0);
             if (!IsOwner) m_Head.localRotation = Quaternion.Euler(LookPitch.Value, 0f, 0f);
 
@@ -214,11 +222,24 @@ namespace Senal
             }
             bool input = !UiBlocksInput;
 
+            bool hidden = alive && HiddenIn.Value >= 0;
+            if (hidden && m_LastHidden != HiddenIn.Value) m_HideYawBase = ZoneLayout.LockerYaw(HiddenIn.Value);
+            m_LastHidden = hidden ? HiddenIn.Value : -1;
             if (input)
             {
                 var md = Inp.MouseDelta * Cfg.mouseSensitivity;
-                transform.Rotate(0f, md.x, 0f, Space.Self);
-                m_Pitch = Mathf.Clamp(m_Pitch - md.y, -85f, 85f);
+                if (hidden)
+                {
+                    // Por la rendija se mira poco para los costados.
+                    float yaw = Mathf.DeltaAngle(m_HideYawBase, transform.eulerAngles.y + md.x);
+                    transform.rotation = Quaternion.Euler(0f, m_HideYawBase + Mathf.Clamp(yaw, -35f, 35f), 0f);
+                    m_Pitch = Mathf.Clamp(m_Pitch - md.y, -20f, 20f);
+                }
+                else
+                {
+                    transform.Rotate(0f, md.x, 0f, Space.Self);
+                    m_Pitch = Mathf.Clamp(m_Pitch - md.y, -85f, 85f);
+                }
                 m_Head.localRotation = Quaternion.Euler(m_Pitch, 0f, 0f);
             }
 
@@ -257,6 +278,36 @@ namespace Senal
                 }
                 return;
             }
+            if (hidden)
+            {
+                if (m_Cc.enabled) m_Cc.enabled = false;
+                SetCranking(false);
+                Focus = null;
+                var gh = GameState.Instance;
+                // Contener la respiración: dura poco y si se acaba, jadeás.
+                bool hold = input && Inp.Held(KeyCode.Space) && !m_OutOfBreath;
+                if (hold)
+                {
+                    Breath -= dt / Cfg.breathHoldSeconds;
+                    if (Breath <= 0f)
+                    {
+                        Breath = 0f;
+                        m_OutOfBreath = true;
+                        hold = false;
+                        gh?.GaspRpc();
+                    }
+                }
+                else
+                {
+                    Breath = Mathf.Min(1f, Breath + Cfg.breathRecoverPerSecond * dt);
+                    if (m_OutOfBreath && Breath > 0.35f) m_OutOfBreath = false;
+                }
+                if (HoldingBreath.Value != hold) HoldingBreath.Value = hold;
+                if (input && Inp.Down(KeyCode.E) && gh != null) gh.ExitLockerRpc();
+                return;
+            }
+            if (HoldingBreath.Value) HoldingBreath.Value = false;
+            Breath = Mathf.Min(1f, Breath + Cfg.breathRecoverPerSecond * dt);
             if (!m_Cc.enabled) m_Cc.enabled = true;
 
             bool sprint = input && Inp.Held(KeyCode.LeftShift);
@@ -287,6 +338,9 @@ namespace Senal
                         break;
                     case InteractKind.Antenna:
                         gs.DeliverRpc();
+                        break;
+                    case InteractKind.Locker:
+                        if (!IsOperatorRole) gs.EnterLockerRpc(Focus.index);
                         break;
                 }
             }

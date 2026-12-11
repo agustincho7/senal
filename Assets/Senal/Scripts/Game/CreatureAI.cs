@@ -11,14 +11,150 @@ namespace Senal
     /// </summary>
     public class CreatureAI : NetworkBehaviour
     {
-        public enum State : byte { Wander, Investigate, Chase, Pound, Ambush, Feint, Search, Retreat }
+        public enum State : byte { Wander, Investigate, Chase, Pound, Ambush, Feint, Search, Retreat, CheckLocker }
+
+        // ---- búsqueda sistemática y armarios (host) ----
+        struct Step { public Vector3 pos; public int locker; }
+        readonly List<Step> m_Queue = new List<Step>();
+        int m_CheckLocker = -1;
+        float m_CheckTimer, m_BreathCheckTimer, m_FavoriteReadyAt, m_DecoyReadyAt;
+        bool m_ResumeSearch, m_CheckUrgent, m_ForceAmbush;
+        Vector3 m_PrevHeardPos;
+        public int SearchLeft => m_Queue.Count;
+        public string SearchInfo { get; private set; } = "";
+        bool Knows(CreatureDirector.Skill s) => Director != null && Director.Knows(s);
+
+        void SetHeard(Vector3 pos)
+        {
+            if (Vector3.Distance(Flat(pos), Flat(m_LastHeardPos)) > 0.5f) m_PrevHeardPos = m_LastHeardPos;
+            m_LastHeardPos = pos;
+            m_LastHeardTime = Time.time;
+        }
+
+        /// <summary>(Host) Un jugador se metió en un armario. Si la criatura lo vio, va a revisarlo.</summary>
+        public void OnPlayerHid(SenalPlayer p, int locker)
+        {
+            Director?.RecordHide(locker);
+            if (Time.time < m_GraceUntil || CurrentState.Value == State.Retreat) return;
+            var me = Flat(transform.position);
+            var front = ZoneLayout.LockerFront(locker);
+            float d = Vector3.Distance(me, front);
+            var gs = GameState.Instance;
+            if (d > Cfg.seeEnterLockerRange || gs == null || !LineOfSight(me, front, gs.DoorsClosed.Value)) return;
+            var to = (front - me).normalized;
+            bool looking = Vector3.Angle(transform.forward, to) < Cfg.creatureSightAngle * 0.5f;
+            if (IsChasing(p.OwnerClientId) || d < SightRange(p) * 1.5f || (looking && d < Cfg.creatureFlashlightSightRange))
+            {
+                CheckLocker(locker, false, true);
+                DebugText = $"vio a {p.DisplayName} meterse en el armario {locker + 1}";
+            }
+        }
+
+        float SightRange(SenalPlayer p) => Cfg.creatureSightRange * (Knows(CreatureDirector.Skill.DarkSight) && !p.FlashlightOn.Value ? Cfg.darkSightMultiplier : 1f);
+
+        public void CheckLocker(int i, bool resumeSearch, bool urgent)
+        {
+            m_CheckLocker = i;
+            m_CheckTimer = -1f;
+            m_ResumeSearch = resumeSearch;
+            m_CheckUrgent = urgent;
+            m_ChaseTarget = NoiseSystem.NoSource;
+            m_Goal = ZoneLayout.LockerFront(i);
+            m_HasGoal = true;
+            CurrentState.Value = State.CheckLocker;
+            SearchInfo = $"revisando armario {i + 1}";
+        }
+
+        /// <summary>Busca de forma ordenada: puntos repartidos en la zona (y armarios si ya aprendió), del más cercano al más lejano.</summary>
+        void BuildSearch(Vector3 center, float radius, int points, bool lockers, Vector3? first)
+        {
+            m_Queue.Clear();
+            if (first.HasValue) m_Queue.Add(new Step { pos = first.Value, locker = -1 });
+            var cand = new List<Vector3>();
+            int r = Mathf.Max(1, Mathf.RoundToInt(radius / ZoneLayout.CellSize));
+            var cc = ZoneLayout.WorldToCell(center);
+            for (int i = 0; i < points * 4; i++) cand.Add(ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(cc, r, m_Rng)));
+            // Puntos lo más separados posible entre sí: revisa la zona entera, no el mismo rincón.
+            var chosen = new List<Vector3> { ZoneLayout.CellCenter(ZoneLayout.Walkable(cc.x, cc.y, 0) ? cc : ZoneLayout.RandomWalkableNear(cc, r, m_Rng)) };
+            while (chosen.Count < points && cand.Count > 0)
+            {
+                int bi = 0; float bd = -1f;
+                for (int i = 0; i < cand.Count; i++)
+                {
+                    float md = float.MaxValue;
+                    foreach (var c in chosen) md = Mathf.Min(md, Vector3.Distance(c, cand[i]));
+                    if (md > bd) { bd = md; bi = i; }
+                }
+                chosen.Add(cand[bi]);
+                cand.RemoveAt(bi);
+            }
+            var rest = new List<Step>();
+            foreach (var c in chosen) rest.Add(new Step { pos = c, locker = -1 });
+            if (lockers)
+                for (int i = 0; i < ZoneLayout.Lockers.Count; i++)
+                    if (Vector3.Distance(ZoneLayout.LockerFront(i), Flat(center)) < radius + 4f) rest.Add(new Step { pos = ZoneLayout.LockerFront(i), locker = i });
+            // Orden: siempre el más cercano al anterior.
+            var at = first ?? Flat(transform.position);
+            while (rest.Count > 0)
+            {
+                int bi = 0; float bd = float.MaxValue;
+                for (int i = 0; i < rest.Count; i++) { float d = Vector3.Distance(at, rest[i].pos); if (d < bd) { bd = d; bi = i; } }
+                m_Queue.Add(rest[bi]);
+                at = rest[bi].pos;
+                rest.RemoveAt(bi);
+            }
+        }
+
+        /// <summary>Perdió el rastro: estima hacia dónde ibas y revisa esa zona.</summary>
+        void StartSmartSearch(SenalPlayer target)
+        {
+            var cfg = Cfg;
+            var dir = Flat(m_LastHeardPos) - Flat(m_PrevHeardPos);
+            var predicted = Flat(m_LastHeardPos);
+            if (dir.sqrMagnitude > 0.25f)
+            {
+                dir.Normalize();
+                for (float t = 1f; t <= cfg.searchPredictDistance; t += 1f)
+                {
+                    var p = Flat(m_LastHeardPos) + dir * t;
+                    var c = ZoneLayout.WorldToCell(p);
+                    if (!ZoneLayout.Walkable(c.x, c.y, 0)) break;
+                    predicted = p;
+                }
+            }
+            bool dark = target != null && !target.FlashlightOn.Value;
+            Director?.RecordEscape(m_LastHeardPos, dark);
+
+            // Ya aprendió que se esconden: espera afuera del armario en vez de irse.
+            if (target != null && target.HiddenIn.Value >= 0 && Knows(CreatureDirector.Skill.WaitOutside))
+            {
+                int l = target.HiddenIn.Value;
+                var front = ZoneLayout.LockerFront(l);
+                if (Vector3.Distance(front, Flat(m_LastHeardPos)) < 15f)
+                {
+                    var away = Flat(transform.position) - front;
+                    var spot = front + (away.sqrMagnitude > 0.01f ? away.normalized : Vector3.forward) * 4f;
+                    var sc = ZoneLayout.WorldToCell(spot);
+                    if (!ZoneLayout.Walkable(sc.x, sc.y, 0)) spot = front;
+                    SetInvestigate(spot);
+                    m_ForceAmbush = true;
+                    SearchInfo = $"espera afuera del armario {l + 1}";
+                    DebugText = "perdió el rastro: espera afuera";
+                    return;
+                }
+            }
+
+            BuildSearch(predicted, cfg.searchRadius, cfg.searchPoints, Knows(CreatureDirector.Skill.LockerSearch), Flat(m_LastHeardPos));
+            m_ChaseTarget = NoiseSystem.NoSource;
+            CurrentState.Value = State.Search;
+            NextSearchPoint();
+            SearchInfo = $"rastro perdido: revisa {m_Queue.Count + 1} puntos hacia {ZoneLayout.WorldToCell(predicted)}";
+            DebugText = "perdió el rastro";
+        }
 
         /// <summary>(Host) El Director que le pasa pistas y maneja el ritmo.</summary>
         public CreatureDirector Director { get; private set; }
         float m_RetreatUntil, m_SightTimer;
-        Vector3 m_SearchCenter;
-        float m_SearchRadius;
-        int m_SearchLeft;
         bool m_SearchAfterInvestigate;
 
         public bool IsChasing(ulong client) => (CurrentState.Value == State.Chase || CurrentState.Value == State.Feint) && m_ChaseTarget == client;
@@ -43,19 +179,21 @@ namespace Senal
 
         void StartSearch(Vector3 center, float radius, int points)
         {
-            m_SearchCenter = center;
-            m_SearchRadius = radius;
-            m_SearchLeft = Mathf.Max(1, points);
+            BuildSearch(center, radius, points, Knows(CreatureDirector.Skill.LockerSearch), null);
             m_ChaseTarget = NoiseSystem.NoSource;
-            NextSearchPoint();
             CurrentState.Value = State.Search;
+            SearchInfo = $"pista: revisa {m_Queue.Count} puntos";
+            NextSearchPoint();
         }
 
         void NextSearchPoint()
         {
-            m_SearchLeft--;
-            var cell = ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(m_SearchCenter), Mathf.Max(1, Mathf.RoundToInt(m_SearchRadius / ZoneLayout.CellSize)), m_Rng);
-            m_Goal = ZoneLayout.CellCenter(cell);
+            if (m_Queue.Count == 0) { PickWander(); return; }
+            var step = m_Queue[0];
+            m_Queue.RemoveAt(0);
+            if (step.locker >= 0) { CheckLocker(step.locker, true, false); return; }
+            CurrentState.Value = State.Search;
+            m_Goal = step.pos;
             m_HasGoal = true;
             m_LingerTimer = 1f + (float)m_Rng.NextDouble() * 1.5f;
         }
@@ -69,10 +207,10 @@ namespace Senal
             float bestD = float.MaxValue;
             foreach (var p in SenalPlayer.All)
             {
-                if (!p.Alive.Value || p.IsOperatorRole) continue;
+                if (!p.Alive.Value || p.IsOperatorRole || p.HiddenIn.Value >= 0) continue;
                 var to = Flat(p.transform.position) - me;
                 float d = to.magnitude;
-                bool inRange = d < cfg.creatureSightRange;
+                bool inRange = d < SightRange(p);
                 if (!inRange && p.FlashlightOn.Value && d < cfg.creatureFlashlightSightRange && d > 0.01f)
                     inRange = Vector3.Angle(transform.forward, to / d) < cfg.creatureSightAngle * 0.5f;
                 if (!inRange || d >= bestD || !LineOfSight(me, Flat(p.transform.position), gs.DoorsClosed.Value)) continue;
@@ -202,7 +340,7 @@ namespace Senal
             m_Visual.localPosition = new Vector3(0f, Mathf.Abs(Mathf.Sin(t * (st == State.Chase ? 9f : 4f))) * 0.12f, 0f);
             bool hunting = st == State.Chase || (st == State.Feint);
             var eyeColor = hunting ? new Color(1f, 0.15f, 0.1f) : new Color(1f, 0.95f, 0.8f);
-            float glow = hunting ? 6f : st == State.Investigate || st == State.Search ? 3f : st == State.Ambush ? 0.15f : 1.5f;
+            float glow = hunting ? 6f : st == State.Investigate || st == State.Search || st == State.CheckLocker ? 3f : st == State.Ambush ? 0.15f : 1.5f;
             foreach (var r in m_Eyes) Procedural.SetEmission(r, eyeColor, glow * (0.8f + 0.2f * Mathf.Sin(t * 13f)));
             m_EyeLight.color = eyeColor;
             m_EyeLight.intensity = hunting ? 1.4f : st == State.Ambush ? 0f : 0.5f;
@@ -248,7 +386,7 @@ namespace Senal
                 if (seen != null)
                 {
                     var st0 = CurrentState.Value;
-                    if (st0 == State.Chase && seen.OwnerClientId == m_ChaseTarget) { m_LastHeardPos = seen.transform.position; m_LastHeardTime = Time.time; }
+                    if (st0 == State.Chase && seen.OwnerClientId == m_ChaseTarget) SetHeard(seen.transform.position);
                     else if (st0 != State.Chase && st0 != State.Feint)
                     {
                         StartChase(seen.OwnerClientId, seen.transform.position, false);
@@ -261,7 +399,8 @@ namespace Senal
             if (gs.ActiveSiren.Value >= 0 && m_LastSirenSeen < 0)
             {
                 m_SirenUses++;
-                m_IgnoreThisSiren = Roll(Mathf.Min(cfg.sirenMaxIgnoreChance, (m_SirenUses - 1) * cfg.sirenHabituation));
+                m_IgnoreThisSiren = Roll(Mathf.Min(cfg.sirenMaxIgnoreChance, (m_SirenUses - 1) * cfg.sirenHabituation))
+                    || (Knows(CreatureDirector.Skill.IgnoreDecoys) && Roll(cfg.learnedDecoyIgnoreChance));
             }
             m_LastSirenSeen = gs.ActiveSiren.Value;
 
@@ -272,6 +411,25 @@ namespace Senal
                 Cloaked.Value = true;
                 m_CloakUntil = Time.time + cfg.cloakSeconds;
                 UsedTrick();
+            }
+
+            // Respiración adentro de un armario: si está cerca y no la aguantás, te oye.
+            m_BreathCheckTimer -= dt;
+            if (!grace && !retreating && m_BreathCheckTimer <= 0f)
+            {
+                m_BreathCheckTimer = 0.5f;
+                foreach (var p in SenalPlayer.All)
+                {
+                    int l = p.HiddenIn.Value;
+                    if (!p.Alive.Value || l < 0 || p.HoldingBreath.Value) continue;
+                    if (CurrentState.Value == State.CheckLocker && m_CheckLocker == l) continue;
+                    if (Vector3.Distance(ZoneLayout.LockerFront(l), Flat(transform.position)) < cfg.lockerHearRange)
+                    {
+                        CheckLocker(l, m_Queue.Count > 0, true);
+                        DebugText = $"oyó respirar en el armario {l + 1}";
+                        break;
+                    }
+                }
             }
 
             // 1) Escuchar
@@ -297,7 +455,28 @@ namespace Senal
                 var guess = Blur(best.position, d);
                 var st = CurrentState.Value;
                 if (best.sourceClientId != m_ChaseTarget) { m_OtherNoisePos = guess; m_OtherNoiseTime = Time.time; }
-                if (retreating)
+                bool decoy = best.kind == NoiseKind.Siren || (best.kind == NoiseKind.Bang && best.sourceClientId == NoiseSystem.NoSource);
+                var prevSt = CurrentState.Value;
+                if (validVictim && src.HiddenIn.Value >= 0 && !retreating)
+                {
+                    // Ruido adentro de un armario: va a revisarlo.
+                    int l = src.HiddenIn.Value;
+                    if (!(prevSt == State.CheckLocker && m_CheckLocker == l))
+                    {
+                        if (d < 12f) { CheckLocker(l, m_Queue.Count > 0, true); DebugText = $"oyó algo en el armario {l + 1}"; }
+                        else if (prevSt != State.Chase) SetInvestigate(guess);
+                    }
+                }
+                else if (decoy && best.kind == NoiseKind.Bang && Knows(CreatureDirector.Skill.IgnoreDecoys) && Time.time > m_DecoyReadyAt && Roll(cfg.learnedDecoyIgnoreChance))
+                {
+                    // Ya aprendió: un golpe sin nadie cerca es un señuelo.
+                    m_DecoyReadyAt = Time.time + 6f;
+                }
+                else if (prevSt == State.CheckLocker && m_CheckUrgent)
+                {
+                    // Va decidida a un armario: no se distrae.
+                }
+                else if (retreating)
                 {
                     // En el respiro sólo reacciona si alguien le hace ruido encima.
                     if (validVictim && d < 5f && best.kind != NoiseKind.Siren) StartChase(best.sourceClientId, best.position, false);
@@ -321,7 +500,7 @@ namespace Senal
                 }
                 else if (st == State.Chase && best.kind != NoiseKind.Siren)
                 {
-                    if (best.sourceClientId == m_ChaseTarget) { m_LastHeardTime = Time.time; m_LastHeardPos = Blur(best.position, d * 0.3f); }
+                    if (best.sourceClientId == m_ChaseTarget) SetHeard(Blur(best.position, d * 0.3f));
                     else if (validVictim && d < cfg.chaseStartDistance * 0.5f) StartChase(best.sourceClientId, guess, false);
                 }
                 else if (validVictim && d <= cfg.chaseStartDistance && best.kind != NoiseKind.Siren)
@@ -330,6 +509,7 @@ namespace Senal
                 }
                 else
                 {
+                    if (decoy && (prevSt == State.Chase || prevSt == State.Search || prevSt == State.CheckLocker)) Director?.RecordDecoy();
                     SetInvestigate(guess);
                 }
                 DebugText = $"oyó {best.kind} vol {best.loudness:0.00} percibido {bestPerceived:0.00} a {d:0}m";
@@ -344,13 +524,10 @@ namespace Senal
                         var p = SenalPlayer.Find(m_ChaseTarget);
                         if (p == null || !p.Alive.Value || p.IsOperatorRole) { PickWander(); break; }
                         float d = Vector3.Distance(Flat(p.transform.position), Flat(transform.position));
-                        if (Time.time - m_LastHeardTime > cfg.chaseMemorySeconds && d > 3f)
+                        if (Time.time - m_LastHeardTime > cfg.chaseMemorySeconds && (d > 3f || p.HiddenIn.Value >= 0))
                         {
                             // Lo perdió: va al último lugar donde lo escuchó y se queda olfateando.
-                            SetInvestigate(m_LastHeardPos);
-                            m_LingerTimer = 4f;
-                            m_SearchAfterInvestigate = true; // después revisa los alrededores
-                            DebugText = "perdió el rastro";
+                            StartSmartSearch(p);
                             break;
                         }
                         // A veces se aburre y se va: hacia otro ruido o a cualquier lado.
@@ -363,7 +540,8 @@ namespace Senal
                             break;
                         }
                         // No ve: sólo sabe dónde lo oyó por última vez. Muy de cerca, lo siente.
-                        m_Goal = d < 4f ? p.transform.position : m_LastHeardPos;
+                        m_Goal = d < 4f && p.HiddenIn.Value < 0 ? p.transform.position : m_LastHeardPos;
+                        if (d < 4f && p.HiddenIn.Value < 0) SetHeard(p.transform.position);
                         m_HasGoal = true;
                         speed = cfg.creatureChaseSpeed * (Time.time < m_BurstUntil ? 1.35f : 1f);
                         break;
@@ -402,6 +580,14 @@ namespace Senal
                     speed = cfg.creatureInvestigateSpeed;
                     if (Vector3.Distance(Flat(m_Goal), Flat(transform.position)) < 1.5f)
                     {
+                        if (!m_Arrived && m_ForceAmbush)
+                        {
+                            m_Arrived = true;
+                            m_ForceAmbush = false;
+                            m_AmbushUntil = Time.time + cfg.waitOutsideSeconds;
+                            CurrentState.Value = State.Ambush;
+                            break;
+                        }
                         if (!m_Arrived)
                         {
                             m_Arrived = true;
@@ -430,13 +616,42 @@ namespace Senal
                     {
                         speed = 0f;
                         m_LingerTimer -= dt;
-                        if (m_LingerTimer <= 0f)
-                        {
-                            if (m_SearchLeft > 0) NextSearchPoint();
-                            else PickWander();
-                        }
+                        if (m_LingerTimer <= 0f) NextSearchPoint();
                     }
                     break;
+                case State.CheckLocker:
+                    {
+                        speed = m_CheckUrgent ? cfg.creatureChaseSpeed : cfg.creatureInvestigateSpeed;
+                        var front = ZoneLayout.LockerFront(m_CheckLocker);
+                        if (Vector3.Distance(front, Flat(transform.position)) < 1.3f)
+                        {
+                            speed = 0f;
+                            var look = ZoneLayout.LockerPos(m_CheckLocker) - transform.position; look.y = 0f;
+                            if (look.sqrMagnitude > 0.01f) transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(look), 300f * dt);
+                            if (m_CheckTimer < 0f)
+                            {
+                                m_CheckTimer = cfg.lockerCheckSeconds;
+                                gs.PlayLockerRpc(m_CheckLocker);
+                            }
+                            m_CheckTimer -= dt;
+                            if (m_CheckTimer <= 0f)
+                            {
+                                var occ = gs.LockerOccupant(m_CheckLocker);
+                                if (occ != null)
+                                {
+                                    gs.Kill(occ, "fue sacado del armario por la criatura.");
+                                    m_KillCooldown = 2.5f;
+                                    m_Queue.Clear();
+                                    SetInvestigate(transform.position);
+                                    m_LingerTimer = 3f;
+                                    DebugText = "sacó a alguien del armario";
+                                }
+                                else if (m_ResumeSearch && m_Queue.Count > 0) NextSearchPoint();
+                                else PickWander();
+                            }
+                        }
+                        break;
+                    }
                 case State.Retreat:
                     speed = cfg.creatureInvestigateSpeed;
                     if (Time.time > m_RetreatUntil) PickWander();
@@ -459,7 +674,7 @@ namespace Senal
             {
                 foreach (var p in SenalPlayer.All)
                 {
-                    if (!p.Alive.Value || p.IsOperatorRole) continue;
+                    if (!p.Alive.Value || p.IsOperatorRole || p.HiddenIn.Value >= 0) continue;
                     if (Vector3.Distance(Flat(p.transform.position), Flat(transform.position)) < cfg.killDistance)
                     {
                         gs.Kill(p, "fue atrapado por la criatura.");
@@ -490,6 +705,7 @@ namespace Senal
         void StartChase(ulong client, Vector3 heardAt, bool mayFeint)
         {
             m_ChaseTarget = client;
+            m_PrevHeardPos = heardAt;
             m_LastHeardPos = heardAt;
             m_LastHeardTime = Time.time;
             if (mayFeint && TrickReady && Roll(Cfg.feintChance))
@@ -514,15 +730,34 @@ namespace Senal
             m_LingerTimer = 3f;
             m_Arrived = false;
             m_SearchAfterInvestigate = false;
+            m_ForceAmbush = false;
             m_ChaseTarget = NoiseSystem.NoSource;
             CurrentState.Value = State.Investigate;
         }
 
         void PickWander()
         {
+            var cfg = Cfg;
+            m_Queue.Clear();
+            SearchInfo = "";
+            // Aprendido: vuelve a revisar el armario favorito.
+            int fav = Director != null ? Director.FavoriteLocker : -1;
+            if (fav >= 0 && Knows(CreatureDirector.Skill.FavoriteLocker) && Time.time > m_FavoriteReadyAt && Roll(cfg.favoriteLockerVisitChance))
+            {
+                m_FavoriteReadyAt = Time.time + 30f;
+                CheckLocker(fav, false, false);
+                SearchInfo = $"vuelve al armario favorito ({fav + 1})";
+                return;
+            }
             var here = ZoneLayout.WorldToCell(transform.position);
             var cell = ZoneLayout.RandomWalkableNear(here, 6, m_Rng);
             m_Goal = ZoneLayout.CellCenter(cell);
+            // Aprendido: patrulla por donde se le escaparon.
+            if (Director != null && Director.EscapeSpots.Count > 0 && Knows(CreatureDirector.Skill.PatrolEscapes) && Roll(cfg.patrolEscapeChance))
+            {
+                m_Goal = Director.EscapeSpots[m_Rng.Next(Director.EscapeSpots.Count)];
+                SearchInfo = "patrulla una ruta de escape";
+            }
             m_HasGoal = true;
             m_ChaseTarget = NoiseSystem.NoSource;
             CurrentState.Value = State.Wander;
@@ -560,6 +795,7 @@ namespace Senal
                 {
                     // Buscando o alejándose no golpea puertas: elige otro punto.
                     if (CurrentState.Value == State.Search || CurrentState.Value == State.Retreat) { m_Goal = transform.position; return; }
+                    if (CurrentState.Value == State.CheckLocker) { PickWander(); return; }
                     // Puerta cerrada adelante: golpear.
                     if (CurrentState.Value != State.Pound) CurrentState.Value = State.Pound;
                     m_PoundTimer -= dt;

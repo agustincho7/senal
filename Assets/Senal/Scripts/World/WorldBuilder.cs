@@ -78,6 +78,33 @@ namespace Senal
                 ci++;
             }
 
+            // Armarios: escondites contra la pared, con puerta de rejilla.
+            m_LockerDoors.Clear();
+            m_LockerDoorRenderers.Clear();
+            for (int i = 0; i < ZoneLayout.Lockers.Count; i++)
+            {
+                var lr = new GameObject("Armario" + (i + 1)).transform;
+                lr.SetParent(root, false);
+                lr.position = ZoneLayout.LockerPos(i);
+                lr.rotation = Quaternion.Euler(0f, ZoneLayout.LockerYaw(i), 0f);
+                var metal = new Color(0.28f, 0.32f, 0.3f);
+                // Paredes laterales, fondo y techo (sin frente: la puerta va aparte)
+                Procedural.Box("Fondo", lr, new Vector3(0f, 1.1f, -0.42f), new Vector3(1.1f, 2.2f, 0.06f), metal);
+                Procedural.Box("LadoI", lr, new Vector3(-0.53f, 1.1f, 0f), new Vector3(0.05f, 2.2f, 0.9f), metal);
+                Procedural.Box("LadoD", lr, new Vector3(0.53f, 1.1f, 0f), new Vector3(0.05f, 2.2f, 0.9f), metal);
+                Procedural.Box("Techo", lr, new Vector3(0f, 2.22f, 0f), new Vector3(1.1f, 0.05f, 0.9f), metal);
+                var hinge = new GameObject("Bisagra").transform;
+                hinge.SetParent(lr, false);
+                hinge.localPosition = new Vector3(-0.52f, 0f, 0.45f);
+                var door = Procedural.Box("Puerta", hinge, new Vector3(0.52f, 1.1f, 0f), new Vector3(1.04f, 2.2f, 0.04f), metal * 1.15f);
+                Interactable.Add(door, InteractKind.Locker, i);
+                // Rejilla: rayas oscuras a la altura de los ojos
+                for (int k = 0; k < 4; k++)
+                    Procedural.Box("Rendija", hinge, new Vector3(0.52f, 1.45f + k * 0.08f, 0.025f), new Vector3(0.7f, 0.025f, 0.01f), Color.black, false);
+                m_LockerDoors.Add(hinge);
+                m_LockerDoorRenderers.Add(hinge.GetComponentsInChildren<Renderer>());
+            }
+
             // Puertas
             var doors = ZoneLayout.Doors;
             for (int i = 0; i < 3; i++)
@@ -295,6 +322,7 @@ namespace Senal
         // ================= reflejar el estado =================
         void Update()
         {
+            UpdateLockerDoors();
             var gs = GameState.Instance;
             var cfg = SenalConfig.Get;
             var local = SenalPlayer.Local;
@@ -392,6 +420,39 @@ namespace Senal
                 if (pb != null && pb.RadioActive) { radioActive = true; break; }
             }
             Procedural.SetEmission(m_RadioLamp, Color.red, radioActive ? 4f : 0.15f);
+        }
+
+        readonly List<Transform> m_LockerDoors = new List<Transform>();
+        readonly List<Renderer[]> m_LockerDoorRenderers = new List<Renderer[]>();
+        int m_HiddenDoor = -1;
+
+        /// <summary>Desde adentro se mira por la rendija: la puerta propia no se dibuja (la tapa el overlay).</summary>
+        void UpdateLockerDoors()
+        {
+            var local = SenalPlayer.Local;
+            int hid = local != null && local.Alive.Value ? local.HiddenIn.Value : -1;
+            if (hid == m_HiddenDoor) return;
+            if (m_HiddenDoor >= 0 && m_HiddenDoor < m_LockerDoorRenderers.Count) foreach (var r in m_LockerDoorRenderers[m_HiddenDoor]) r.enabled = true;
+            if (hid >= 0 && hid < m_LockerDoorRenderers.Count) foreach (var r in m_LockerDoorRenderers[hid]) r.enabled = false;
+            m_HiddenDoor = hid;
+        }
+
+        /// <summary>La puerta del armario se abre y se vuelve a cerrar con un chirrido.</summary>
+        public void SwingLocker(int i)
+        {
+            if (i < 0 || i >= m_LockerDoors.Count) return;
+            StartCoroutine(SwingRoutine(m_LockerDoors[i]));
+            PlayOneShot3D(Procedural.SlamClip, m_LockerDoors[i].position + Vector3.up, 0.35f);
+        }
+
+        System.Collections.IEnumerator SwingRoutine(Transform hinge)
+        {
+            for (float t = 0f; t < 1f; t += Time.deltaTime / 0.9f)
+            {
+                hinge.localRotation = Quaternion.Euler(0f, -Mathf.Sin(t * Mathf.PI) * 75f, 0f);
+                yield return null;
+            }
+            hinge.localRotation = Quaternion.identity;
         }
 
         // ================= utilidades =================

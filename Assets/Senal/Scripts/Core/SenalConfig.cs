@@ -147,6 +147,43 @@ namespace Senal
         [Tooltip("Puntos que revisa al buscar en una zona.")]
         public int searchPoints = 4;
 
+        [Header("Armarios (escondites)")]
+        [Tooltip("Segundos que se aguanta la respiración (Espacio adentro del armario).")]
+        public float breathHoldSeconds = 6f;
+        public float breathRecoverPerSecond = 0.25f;
+        [Tooltip("Si se te acaba el aire, jadeás: ruido que la criatura oye.")]
+        public float gaspNoise = 0.8f;
+        [Tooltip("A esta distancia la criatura oye respirar a quien está en un armario (salvo que aguante la respiración).")]
+        public float lockerHearRange = 4f;
+        [Tooltip("Si la criatura te ve entrar desde esta distancia, va directo a revisar ese armario.")]
+        public float seeEnterLockerRange = 14f;
+        public float lockerCheckSeconds = 1.4f;
+
+        [Header("Aprendizaje de la criatura (el Director desbloquea contramedidas)")]
+        public bool learningEnabled = true;
+        [Tooltip("Veces que se esconden en armarios para que empiece a revisar los cercanos al buscar.")]
+        public int learnHidesForLockerSearch = 2;
+        [Tooltip("Usos del mismo armario para que vuelva a revisarlo por su cuenta.")]
+        public int learnFavoriteLockerUses = 3;
+        public float favoriteLockerVisitChance = 0.25f;
+        [Tooltip("Veces que la distraen con sirenas o petardos para que empiece a ignorarlos.")]
+        public int learnDecoysToIgnore = 3;
+        public float learnedDecoyIgnoreChance = 0.55f;
+        [Tooltip("Veces que le escapan para que patrulle las rutas de escape.")]
+        public int learnEscapesForPatrol = 3;
+        public float patrolEscapeChance = 0.4f;
+        [Tooltip("Escondidas para que aprenda a esperar afuera del armario.")]
+        public int learnHidesForWaitOutside = 4;
+        public float waitOutsideSeconds = 12f;
+        [Tooltip("Escapes con la linterna apagada para que aprenda a ver mejor en la oscuridad.")]
+        public int learnDarkEscapes = 2;
+        public float darkSightMultiplier = 1.6f;
+
+        [Header("Búsqueda inteligente")]
+        [Tooltip("Al perder el rastro, estima a dónde fuiste siguiendo tu dirección esta distancia.")]
+        public float searchPredictDistance = 9f;
+        public float searchRadius = 9f;
+
         [Header("Troleo entre los de campo (lo usa el host)")]
         public float shoveRange = 2.2f;
         public float shoveForce = 9f;

@@ -16,7 +16,8 @@ namespace Senal
     ///   1 2 3  cámaras de seguridad
     ///   R T  sirenas (índice 0 y 1)
     ///   L  reflector (se prende con "Luces")
-        ///   o  contenedor (obstáculo para esconderse: no se pasa, tapa la vista)
+    ///   o  contenedor (obstáculo para esconderse: no se pasa, tapa la vista)
+    ///   H  armario contra la pared (escondite: se entra con E, la criatura los revisa)
     /// </summary>
     public static class ZoneLayout
     {
@@ -27,27 +28,27 @@ namespace Senal
         static readonly string[] Map =
         {
             "########################",
-            "#p....#.....p#....#...p#",
+            "#p...H#.....p#....#...p#",
             "#.##..#.###..#.##.#.##.#",
-            "#.#.1.....#....#.....#.#",
+            "#.#.1....H#....#.....#.#",
             "#.#.###...#.p###..#..#.#",
-            "#.....#...#....#..#.p..#",
+            "#.....#...#...H#..#.p..#",
             "###a#################c##",
-            "#p..#...o.R.........o.##",
+            "#p.H#...o.R.........o.##",
             "#...#..####...####.....#",
             "#.###..#..#.M.#..#.###.#",
-            "#......#p.#...#..#...#.#",
-            "#.###..#..#...#.p#.#.#.#",
+            "#.....H#p.#...#..#...#.#",
+            "#.###..#..#...#Hp#.#.#.#",
             "#...#..##.##.##.##.#...#",
-            "#.p.#...o...o..3..o..#.#",
+            "#.p.#...o...o..3..o.H#.#",
             "#...####..A...o..o...#p#",
             "#..L...#.....######..#.#",
-            "#.####.#.##..#....#....#",
+            "#.####.#.##..#...H#....#",
             "#....#.......#.p..b..T.#",
-            "#.p..#.2##.#.#....#....#",
+            "#.p.H#.2##.#.#....#....#",
             "#.##.#...#.#.######.##.#",
-            "#..#.###.#.#.......L...#",
-            "#..#.....#...###.o..o..#",
+            "#..#.###.#.#.......L..H#",
+            "#..#.....#..H###.o..o..#",
             "#p....L..#....S...o...p#",
             "########################",
         };
@@ -131,6 +132,37 @@ namespace Senal
         /// <summary>Altavoces del Operador: en cada cámara y cada sirena.</summary>
         public static Vector2Int[] Speakers => new[] { Find('1'), Find('2'), Find('3'), Find('R'), Find('T') };
         public static readonly string[] SpeakerNames = { "Altavoz cam 1", "Altavoz cam 2", "Altavoz cam 3", "Altavoz centro", "Altavoz este" };
+        // ---------- armarios ----------
+        static List<Vector2Int> s_Lockers;
+        public static List<Vector2Int> Lockers => s_Lockers ??= FindAll('H');
+
+        /// <summary>Hacia dónde está la pared en la que se apoya el armario.</summary>
+        public static Vector3 LockerWallDir(int i)
+        {
+            var c = Lockers[i];
+            var dirs = new[] { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, -1), new Vector2Int(0, 1) };
+            foreach (var d in dirs)
+                if (IsWall(c.x + d.x, c.y + d.y) && Walkable(c.x - d.x, c.y - d.y, 0))
+                    return (CellCenter(c + d) - CellCenter(c)).normalized;
+            return Vector3.forward;
+        }
+        /// <summary>Centro del armario (adentro).</summary>
+        public static Vector3 LockerPos(int i) => CellCenter(Lockers[i]) + LockerWallDir(i) * (CellSize * 0.5f - 0.5f);
+        /// <summary>Lugar parado frente a la puerta.</summary>
+        public static Vector3 LockerFront(int i) => LockerPos(i) - LockerWallDir(i) * 1.4f;
+        /// <summary>Yaw de quien está adentro mirando hacia afuera.</summary>
+        public static float LockerYaw(int i) { var d = -LockerWallDir(i); return Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg; }
+        public static int NearestLocker(Vector3 pos, float maxDist)
+        {
+            int best = -1; float bd = maxDist;
+            for (int i = 0; i < Lockers.Count; i++)
+            {
+                float d = Vector3.Distance(new Vector3(pos.x, 0f, pos.z), LockerFront(i));
+                if (d < bd) { bd = d; best = i; }
+            }
+            return best;
+        }
+
         public static readonly string[] SirenNames = { "Sirena centro", "Sirena este" };
         public static readonly string[] DoorNames = { "Puerta A (noroeste)", "Puerta B (sudeste)", "Puerta C (noreste)" };
 

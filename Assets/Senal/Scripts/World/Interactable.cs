@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace Senal
 {
-    public enum InteractKind { Console, Generator, Fuse, Piece, Antenna }
+    public enum InteractKind { Console, Generator, Fuse, Piece, Antenna, Locker }
 
     /// <summary>Cosa que se puede usar con E. El jugador la detecta con un rayo desde la cabeza.</summary>
     public class Interactable : MonoBehaviour
@@ -30,6 +30,9 @@ namespace Senal
                 case InteractKind.Piece:
                     if (p.IsOperatorRole) return "";
                     return p.CarriedPiece.Value >= 0 ? "Ya llevás una pieza" : "[E] Agarrar la pieza";
+                case InteractKind.Locker:
+                    if (p.IsOperatorRole) return "";
+                    return gs != null && gs.IsNight ? "[E] Esconderte en el armario" : "Armario";
                 case InteractKind.Antenna:
                     if (gs == null) return "Antena";
                     string count = $"({gs.Delivered.Value}/{gs.PiecesTotal.Value})";

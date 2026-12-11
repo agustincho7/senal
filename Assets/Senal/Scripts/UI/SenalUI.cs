@@ -231,6 +231,8 @@ namespace Senal
             if (gs == null || local == null) return;
             var phase = gs.CurrentPhase.Value;
 
+            if (local.Alive.Value && local.HiddenIn.Value >= 0) DrawLockerView(local, W, H);
+
             // Mira
             if (!MenuOpen) Ui.Fill(new Rect(W / 2 - 2, H / 2 - 2, 4, 4), new Color(1f, 1f, 1f, 0.6f));
 
@@ -324,6 +326,36 @@ namespace Senal
             }
         }
 
+        // ================= adentro del armario =================
+        static void DrawLockerView(SenalPlayer local, float W, float H)
+        {
+            // Todo negro salvo las rendijas de la puerta a la altura de los ojos.
+            var black = new Color(0f, 0f, 0f, 0.97f);
+            float bandTop = H * 0.36f, slit = H * 0.035f, gap = H * 0.03f;
+            int slits = 4;
+            float left = W * 0.22f, right = W * 0.78f;
+            Ui.Fill(new Rect(0, 0, W, bandTop), black);
+            float y = bandTop;
+            for (int i = 0; i < slits; i++)
+            {
+                Ui.Fill(new Rect(0, y, left, slit), black);
+                Ui.Fill(new Rect(right, y, W - right, slit), black);
+                y += slit;
+                Ui.Fill(new Rect(0, y, W, gap), black);
+                y += gap;
+            }
+            Ui.Fill(new Rect(0, y, W, H - y), black);
+
+            // Aire
+            float breath = local.Breath;
+            var barCol = local.HoldingBreath.Value ? new Color(0.4f, 0.7f, 1f) : breath < 0.35f ? new Color(1f, 0.3f, 0.2f) : new Color(0.8f, 0.8f, 0.8f);
+            Ui.Fill(new Rect(W / 2 - 150, H - 120, 300, 12), new Color(0.15f, 0.15f, 0.15f, 0.9f));
+            Ui.Fill(new Rect(W / 2 - 150, H - 120, 300 * breath, 12), barCol);
+            string state = local.HoldingBreath.Value ? "Aguantando la respiración..." : breath < 0.35f ? "Recuperando el aire" : "Escondido";
+            Ui.Shadowed(new Rect(W / 2 - 300, H - 150, 600, 26), state, Ui.Prompt);
+            Ui.Shadowed(new Rect(W / 2 - 300, H - 100, 600, 24), "Mantené Espacio para no respirar cuando esté cerca · E salir · la criatura puede revisar el armario", Ui.TinyCentered);
+        }
+
         // ================= depuración (host) =================
         void DrawDebug()
         {
@@ -342,6 +374,10 @@ namespace Senal
                     string left = d.Relaxing ? $" ({d.PhaseEndsAt - Time.time:0}s)" : "";
                     sb.AppendLine($"<b>Director</b>: {(d.Relaxing ? "RESPIRO" : "cazando")}{left} · nadie cerca hace {d.BoredFor:0}s");
                     sb.AppendLine($"  última: {d.LastHint}");
+                    if (c.SearchInfo.Length > 0) sb.AppendLine($"  búsqueda: {c.SearchInfo} (quedan {c.SearchLeft})");
+                    sb.AppendLine($"  se salvaron: armarios {d.Hides} · señuelos {d.Decoys} · escapes {d.Escapes} ({d.DarkEscapes} a oscuras)");
+                    sb.AppendLine(d.LearnLog.Count == 0 ? "  todavía no aprendió nada" : "  <b>aprendido:</b>");
+                    foreach (var l in d.LearnLog) sb.AppendLine("   · " + l);
                     foreach (var kv in d.Menace)
                     {
                         var p = SenalPlayer.Find(kv.Key);
@@ -356,8 +392,8 @@ namespace Senal
                 var src = n.sourceClientId != NoiseSystem.NoSource ? SenalPlayer.Find(n.sourceClientId) : null;
                 sb.AppendLine($"  {n.kind} vol {n.loudness:0.00} {(src != null ? src.DisplayName : "")}");
             }
-            Ui.Fill(new Rect(Ui.Width - 470, 50, 460, 400), new Color(0f, 0f, 0f, 0.7f));
-            GUI.Label(new Rect(Ui.Width - 460, 55, 440, 390), sb.ToString(), Ui.Tiny);
+            Ui.Fill(new Rect(Ui.Width - 470, 50, 460, 520), new Color(0f, 0f, 0f, 0.7f));
+            GUI.Label(new Rect(Ui.Width - 460, 55, 440, 510), sb.ToString(), Ui.Tiny);
         }
     }
 }

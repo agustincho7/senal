@@ -162,6 +162,22 @@ namespace Senal
             return (thump * env + scrape) * 0.9f;
         }));
 
+        static AudioClip s_Gasp;
+        /// <summary>Jadeo: aire soltado de golpe.</summary>
+        public static AudioClip GaspClip => s_Gasp != null ? s_Gasp : (s_Gasp = MakeGasp());
+        static AudioClip MakeGasp()
+        {
+            var rng = new System.Random(9);
+            float lp = 0f;
+            return Make("jadeo", 0.9f, (i, t) =>
+            {
+                float n = (float)rng.NextDouble() * 2f - 1f;
+                lp += (n - lp) * 0.25f;
+                float env = Mathf.Sin(Mathf.Clamp01(t / 0.9f) * Mathf.PI) * (t < 0.3f ? 1.3f : 0.8f);
+                return lp * env * 1.6f;
+            });
+        }
+
         static AudioClip s_Slam, s_Hiss;
         /// <summary>Portazo metálico largo (también lo usa el petardo).</summary>
         public static AudioClip SlamClip => s_Slam != null ? s_Slam : (s_Slam = Slam());

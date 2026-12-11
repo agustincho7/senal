@@ -13,6 +13,71 @@ namespace Senal
     {
         public enum Mood { Hunt, Relax }
 
+        // ---- aprendizaje: cómo se salvan los jugadores y qué contramedidas desbloquea ----
+        public enum Skill { LockerSearch, FavoriteLocker, IgnoreDecoys, PatrolEscapes, WaitOutside, DarkSight }
+        public static readonly string[] SkillNames =
+        {
+            "revisa armarios al buscar", "vuelve al armario más usado", "ignora señuelos repetidos",
+            "patrulla las rutas de escape", "espera afuera del armario", "ve mejor en la oscuridad"
+        };
+        public readonly HashSet<Skill> Learned = new HashSet<Skill>();
+        public readonly List<string> LearnLog = new List<string>();
+        public readonly Dictionary<int, int> LockerUses = new Dictionary<int, int>();
+        public readonly List<Vector3> EscapeSpots = new List<Vector3>();
+        public int Hides { get; private set; }
+        public int Decoys { get; private set; }
+        public int Escapes { get; private set; }
+        public int DarkEscapes { get; private set; }
+        float m_LastDecoy = -99f;
+
+        public bool Knows(Skill s) => Cfg.learningEnabled && Learned.Contains(s);
+
+        public int FavoriteLocker
+        {
+            get
+            {
+                int best = -1, uses = 0;
+                foreach (var kv in LockerUses) if (kv.Value > uses) { uses = kv.Value; best = kv.Key; }
+                return uses >= Cfg.learnFavoriteLockerUses ? best : -1;
+            }
+        }
+
+        public void RecordHide(int locker)
+        {
+            Hides++;
+            LockerUses.TryGetValue(locker, out int u);
+            LockerUses[locker] = u + 1;
+            if (Hides >= Cfg.learnHidesForLockerSearch) Learn(Skill.LockerSearch);
+            if (u + 1 >= Cfg.learnFavoriteLockerUses) Learn(Skill.FavoriteLocker);
+            if (Hides >= Cfg.learnHidesForWaitOutside) Learn(Skill.WaitOutside);
+        }
+
+        public void RecordDecoy()
+        {
+            if (Time.time - m_LastDecoy < 8f) return;
+            m_LastDecoy = Time.time;
+            Decoys++;
+            if (Decoys >= Cfg.learnDecoysToIgnore) Learn(Skill.IgnoreDecoys);
+        }
+
+        public void RecordEscape(Vector3 at, bool dark)
+        {
+            Escapes++;
+            EscapeSpots.Add(at);
+            if (EscapeSpots.Count > 8) EscapeSpots.RemoveAt(0);
+            if (dark) DarkEscapes++;
+            if (Escapes >= Cfg.learnEscapesForPatrol) Learn(Skill.PatrolEscapes);
+            if (DarkEscapes >= Cfg.learnDarkEscapes) Learn(Skill.DarkSight);
+        }
+
+        void Learn(Skill s)
+        {
+            if (!Learned.Add(s)) return;
+            string line = $"min {(GameState.Instance != null ? GameState.Instance.NightTime.Value : Time.time) / 60f:0.0}: aprendió que {SkillNames[(int)s]}";
+            LearnLog.Add(line);
+            Debug.Log("[Señal] Criatura " + line);
+        }
+
         public Mood Phase { get; private set; } = Mood.Hunt;
         public float PhaseEndsAt { get; private set; }
         public readonly Dictionary<ulong, float> Menace = new Dictionary<ulong, float>();

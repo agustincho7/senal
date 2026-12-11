@@ -73,6 +73,16 @@ namespace Senal
                 Check("El Director puede alejarla (respiro)", cr.CurrentState.Value == CreatureAI.State.Retreat);
                 yield return new WaitForSeconds(3.5f);
                 Check($"Termina el respiro y vuelve a deambular ({cr.CurrentState.Value})", cr.CurrentState.Value != CreatureAI.State.Retreat);
+                Check($"Hay armarios en la zona ({ZoneLayout.Lockers.Count})", ZoneLayout.Lockers.Count >= 6);
+                cr.CheckLocker(0, false, true);
+                yield return new WaitForSeconds(0.3f);
+                Check("La criatura puede ir a revisar un armario", cr.CurrentState.Value == CreatureAI.State.CheckLocker);
+                for (int k = 0; k < 4; k++) cr.Director.RecordHide(1);
+                for (int k = 0; k < 3; k++) { cr.Director.RecordEscape(Vector3.zero, true); }
+                Check($"Aprende de cómo se salvan ({cr.Director.Learned.Count} contramedidas: {string.Join(", ", cr.Director.LearnLog)})", cr.Director.Knows(CreatureDirector.Skill.LockerSearch) && cr.Director.Knows(CreatureDirector.Skill.WaitOutside) && cr.Director.Knows(CreatureDirector.Skill.DarkSight));
+                cr.DirectorHint(ZoneLayout.LockerFront(1), 6f);
+                yield return new WaitForSeconds(0.2f);
+                Check($"Al buscar ya incluye armarios ({cr.SearchInfo}, {cr.SearchLeft} pasos)", cr.SearchLeft >= 1);
             }
 
             // Dron

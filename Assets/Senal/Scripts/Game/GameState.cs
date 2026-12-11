@@ -337,6 +337,72 @@ namespace Senal
 
         public float RadarCooldownLeft => Mathf.Max(0f, m_RadarCooldownUntil - Time.time);
 
+        // ================= Armarios =================
+        public SenalPlayer LockerOccupant(int i)
+        {
+            foreach (var p in SenalPlayer.All) if (p.Alive.Value && p.HiddenIn.Value == i) return p;
+            return null;
+        }
+
+        [Rpc(SendTo.Server)]
+        public void EnterLockerRpc(int i, RpcParams p = default)
+        {
+            var me = FieldPlayer(p);
+            if (me == null || i < 0 || i >= ZoneLayout.Lockers.Count || me.HiddenIn.Value >= 0) return;
+            if (Vector3.Distance(Flat(me.transform.position), ZoneLayout.LockerFront(i)) > 2.6f) return;
+            if (LockerOccupant(i) != null) { AnnounceTo(me, "Ese armario está ocupado."); return; }
+            me.HiddenIn.Value = i;
+            me.TeleportOwnerRpc(ZoneLayout.LockerPos(i), ZoneLayout.LockerYaw(i));
+            PlayLockerRpc(i);
+            NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.OwnerClientId);
+            var c = CreatureAI.Instance;
+            if (c != null) c.OnPlayerHid(me, i);
+        }
+
+        [Rpc(SendTo.Server)]
+        public void ExitLockerRpc(RpcParams p = default)
+        {
+            var me = SenalPlayer.Find(p.Receive.SenderClientId);
+            if (me == null || me.HiddenIn.Value < 0) return;
+            int i = me.HiddenIn.Value;
+            me.HiddenIn.Value = -1;
+            me.TeleportOwnerRpc(ZoneLayout.LockerFront(i), ZoneLayout.LockerYaw(i));
+            PlayLockerRpc(i);
+            NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.OwnerClientId);
+        }
+
+        /// <summary>Se le acabó el aire adentro del armario.</summary>
+        [Rpc(SendTo.Server)]
+        public void GaspRpc(RpcParams p = default)
+        {
+            var me = SenalPlayer.Find(p.Receive.SenderClientId);
+            if (me == null || !me.Alive.Value || me.HiddenIn.Value < 0) return;
+            NoiseSystem.Emit(ZoneLayout.LockerFront(me.HiddenIn.Value), Cfg.gaspNoise, NoiseKind.Voice, me.OwnerClientId);
+            PlayGaspRpc(me.transform.position + Vector3.up * 1.5f);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        public void PlayLockerRpc(int i)
+        {
+            WorldBuilder.Instance?.SwingLocker(i);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        void PlayGaspRpc(Vector3 pos)
+        {
+            WorldBuilder.PlayOneShot3D(Procedural.GaspClip, pos, 1f);
+        }
+
+        void AnnounceTo(SenalPlayer p, string text) => AnnounceLocalRpc(text, RpcTarget.Single(p.OwnerClientId, RpcTargetUse.Temp));
+
+        [Rpc(SendTo.SpecifiedInParams)]
+        void AnnounceLocalRpc(string text, RpcParams p = default)
+        {
+            Announcements.Add((text, Time.time));
+        }
+
+        static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
         // ================= Dron =================
         [Rpc(SendTo.Server)]
         public void DroneLaunchRpc(bool launch, RpcParams p = default)
@@ -692,6 +758,7 @@ namespace Senal
                 pl.Alive.Value = true;
                 pl.CarriedPiece.Value = -1;
                 pl.Firecrackers.Value = cfg.firecrackersPerPlayer;
+                pl.HiddenIn.Value = -1;
                 if (pl.IsOperatorRole) pl.TeleportOwnerRpc(OperatorSpot, 0f);
                 else pl.TeleportOwnerRpc(ExplorerSpot(e++), 0f);
             }
@@ -746,6 +813,7 @@ namespace Senal
         {
             if (!IsServer || !player.Alive.Value) return;
             player.Alive.Value = false;
+            player.HiddenIn.Value = -1;
             DropCarried(player.OwnerClientId, player.transform.position);
             player.CarriedPiece.Value = -1;
             Announce($"{player.DisplayName} {cause}", false);
