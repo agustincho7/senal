@@ -40,7 +40,7 @@ namespace Senal
             cam.farClipPlane = 90f;
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = Color.black;
-            cam.cullingMask = ~0; // incluye Procedural.LayerOnlySecurityCams
+            cam.cullingMask = ~(1 << Procedural.LayerHiddenFromCams); // incluye Procedural.LayerOnlySecurityCams
             // Luz "infrarroja": sólo existe en la computadora del Operador, así no ayuda a los de campo.
             var ir = go.AddComponent<Light>();
             ir.type = LightType.Spot;

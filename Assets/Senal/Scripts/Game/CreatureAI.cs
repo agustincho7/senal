@@ -11,10 +11,22 @@ namespace Senal
     /// </summary>
     public class CreatureAI : NetworkBehaviour
     {
-        public enum State : byte { Wander, Investigate, Chase, Pound }
+        public enum State : byte { Wander, Investigate, Chase, Pound, Ambush, Feint }
 
         public static CreatureAI Instance { get; private set; }
         public NetworkVariable<State> CurrentState = new NetworkVariable<State>(State.Wander);
+        /// <summary>Desapareció del radar y de las cámaras.</summary>
+        public NetworkVariable<bool> Cloaked = new NetworkVariable<bool>(false);
+
+        // ---- sorpresas (host) ----
+        float m_TrickReadyAt, m_AmbushUntil, m_FeintTimer, m_BurstUntil, m_CloakUntil;
+        int m_FeintPhase, m_SirenUses, m_LastSirenSeen = -1;
+        bool m_IgnoreThisSiren, m_Arrived;
+        Vector3 m_OtherNoisePos;
+        float m_OtherNoiseTime = -99f;
+        bool TrickReady => Time.time >= m_TrickReadyAt;
+        void UsedTrick() => m_TrickReadyAt = Time.time + Cfg.trickCooldown;
+        bool Roll(float chance) => m_Rng.NextDouble() < chance;
 
         // ---- host ----
         readonly List<NoiseEvent> m_Noises = new List<NoiseEvent>();
@@ -105,18 +117,24 @@ namespace Senal
             var st = CurrentState.Value;
             float t = Time.time;
             m_Visual.localPosition = new Vector3(0f, Mathf.Abs(Mathf.Sin(t * (st == State.Chase ? 9f : 4f))) * 0.12f, 0f);
-            var eyeColor = st == State.Chase ? new Color(1f, 0.15f, 0.1f) : new Color(1f, 0.95f, 0.8f);
-            float glow = st == State.Chase ? 6f : st == State.Investigate ? 3f : 1.5f;
+            bool hunting = st == State.Chase || (st == State.Feint);
+            var eyeColor = hunting ? new Color(1f, 0.15f, 0.1f) : new Color(1f, 0.95f, 0.8f);
+            float glow = hunting ? 6f : st == State.Investigate ? 3f : st == State.Ambush ? 0.15f : 1.5f;
             foreach (var r in m_Eyes) Procedural.SetEmission(r, eyeColor, glow * (0.8f + 0.2f * Mathf.Sin(t * 13f)));
             m_EyeLight.color = eyeColor;
-            m_EyeLight.intensity = st == State.Chase ? 1.4f : 0.5f;
-            m_Growl.pitch = st == State.Chase ? 1.3f : st == State.Pound ? 1.1f : 0.8f;
-            m_Growl.volume = st == State.Wander ? 0.5f : 1f;
+            m_EyeLight.intensity = hunting ? 1.4f : st == State.Ambush ? 0f : 0.5f;
+            m_Growl.pitch = hunting ? 1.3f : st == State.Pound ? 1.1f : 0.8f;
+            // En la emboscada no respira: el silencio es la pista.
+            m_Growl.volume = Mathf.MoveTowards(m_Growl.volume, st == State.Ambush ? 0f : st == State.Wander ? 0.5f : 1f, Time.deltaTime * 2f);
+
+            int layer = Cloaked.Value ? Procedural.LayerHiddenFromCams : 0;
+            if (m_Visual.gameObject.layer != layer)
+                foreach (var tr in m_Visual.GetComponentsInChildren<Transform>(true)) tr.gameObject.layer = layer;
 
             // Brazos que se balancean y pasos que se oyen de cerca.
             var moved = transform.position - m_LastVisualPos; moved.y = 0f;
             m_LastVisualPos = transform.position;
-            float sway = Mathf.Sin(t * (st == State.Chase ? 10f : 3f)) * (st == State.Chase ? 35f : 12f);
+            float sway = st == State.Ambush ? 0f : Mathf.Sin(t * (hunting ? 10f : 3f)) * (hunting ? 35f : 12f);
             m_ArmL.localRotation = Quaternion.Euler(sway, 0f, 0f);
             m_ArmR.localRotation = Quaternion.Euler(-sway, 0f, 0f);
             m_StepDist += moved.magnitude;
@@ -134,6 +152,23 @@ namespace Senal
         {
             var cfg = Cfg;
             m_KillCooldown -= dt;
+
+            // Sirena: cada vez que la usan se acostumbra un poco más.
+            if (gs.ActiveSiren.Value >= 0 && m_LastSirenSeen < 0)
+            {
+                m_SirenUses++;
+                m_IgnoreThisSiren = Roll(Mathf.Min(cfg.sirenMaxIgnoreChance, (m_SirenUses - 1) * cfg.sirenHabituation));
+            }
+            m_LastSirenSeen = gs.ActiveSiren.Value;
+
+            // Desaparece del radar y las cámaras un rato.
+            if (Cloaked.Value && Time.time > m_CloakUntil) Cloaked.Value = false;
+            else if (!Cloaked.Value && Time.time > m_GraceUntil && TrickReady && Roll(cfg.cloakChancePerMinute / 60f * dt))
+            {
+                Cloaked.Value = true;
+                m_CloakUntil = Time.time + cfg.cloakSeconds;
+                UsedTrick();
+            }
 
             // 1) Escuchar
             m_Noises.Clear();
@@ -156,14 +191,33 @@ namespace Senal
 
                 // No ubica bien los sonidos: cuanto más lejos, más le erra.
                 var guess = Blur(best.position, d);
-                if (CurrentState.Value == State.Chase && best.kind != NoiseKind.Siren)
+                var st = CurrentState.Value;
+                if (best.sourceClientId != m_ChaseTarget) { m_OtherNoisePos = guess; m_OtherNoiseTime = Time.time; }
+                if (best.kind == NoiseKind.Siren && m_IgnoreThisSiren)
+                {
+                    // Ya se acostumbró a la sirena: sigue en lo suyo.
+                }
+                else if (st == State.Feint)
+                {
+                    // En pleno amago no se distrae.
+                }
+                else if (st == State.Ambush)
+                {
+                    // Quieta: sólo salta si alguien hace ruido cerca.
+                    if (validVictim && d <= cfg.ambushPounceDistance && best.kind != NoiseKind.Siren)
+                    {
+                        StartChase(best.sourceClientId, best.position, false);
+                        m_BurstUntil = Time.time + 1.8f;
+                    }
+                }
+                else if (st == State.Chase && best.kind != NoiseKind.Siren)
                 {
                     if (best.sourceClientId == m_ChaseTarget) { m_LastHeardTime = Time.time; m_LastHeardPos = Blur(best.position, d * 0.3f); }
-                    else if (validVictim && d < cfg.chaseStartDistance * 0.5f) StartChase(best.sourceClientId, guess);
+                    else if (validVictim && d < cfg.chaseStartDistance * 0.5f) StartChase(best.sourceClientId, guess, false);
                 }
                 else if (validVictim && d <= cfg.chaseStartDistance && best.kind != NoiseKind.Siren)
                 {
-                    StartChase(best.sourceClientId, guess);
+                    StartChase(best.sourceClientId, guess, true);
                 }
                 else
                 {
@@ -188,16 +242,68 @@ namespace Senal
                             m_LingerTimer = 4f;
                             break;
                         }
+                        // A veces se aburre y se va: hacia otro ruido o a cualquier lado.
+                        if (TrickReady && d > 5f && Roll(cfg.abandonChasePerSecond * dt))
+                        {
+                            UsedTrick();
+                            if (Time.time - m_OtherNoiseTime < 10f) SetInvestigate(m_OtherNoisePos);
+                            else { PickWander(); m_Goal = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(transform.position), 10, m_Rng)); }
+                            DebugText = "abandonó la persecución";
+                            break;
+                        }
                         // No ve: sólo sabe dónde lo oyó por última vez. Muy de cerca, lo siente.
                         m_Goal = d < 4f ? p.transform.position : m_LastHeardPos;
                         m_HasGoal = true;
-                        speed = cfg.creatureChaseSpeed;
+                        speed = cfg.creatureChaseSpeed * (Time.time < m_BurstUntil ? 1.35f : 1f);
                         break;
                     }
+                case State.Feint:
+                    {
+                        // Fase 0: corre fuerte hacia vos. Fase 1: frena en seco. Después se va.
+                        m_FeintTimer -= dt;
+                        var p = SenalPlayer.Find(m_ChaseTarget);
+                        if (m_FeintPhase == 0)
+                        {
+                            if (p != null) m_Goal = p.transform.position;
+                            speed = cfg.creatureChaseSpeed * 1.3f;
+                            if (m_FeintTimer <= 0f || (p != null && Vector3.Distance(Flat(p.transform.position), Flat(transform.position)) < 4.5f))
+                            {
+                                m_FeintPhase = 1;
+                                m_FeintTimer = 1.2f + (float)m_Rng.NextDouble() * 1.5f;
+                            }
+                        }
+                        else
+                        {
+                            speed = 0f;
+                            if (m_FeintTimer <= 0f)
+                            {
+                                PickWander();
+                                m_Goal = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(transform.position), 8, m_Rng));
+                            }
+                        }
+                        break;
+                    }
+                case State.Ambush:
+                    speed = 0f;
+                    if (Time.time > m_AmbushUntil) PickWander();
+                    break;
                 case State.Investigate:
                     speed = cfg.creatureInvestigateSpeed;
                     if (Vector3.Distance(Flat(m_Goal), Flat(transform.position)) < 1.5f)
                     {
+                        if (!m_Arrived)
+                        {
+                            m_Arrived = true;
+                            // Emboscada: en vez de olfatear y seguir, se queda quieta y callada en la niebla.
+                            if (TrickReady && Roll(cfg.ambushChance))
+                            {
+                                UsedTrick();
+                                m_AmbushUntil = Time.time + Mathf.Lerp(cfg.ambushMinSeconds, cfg.ambushMaxSeconds, (float)m_Rng.NextDouble());
+                                CurrentState.Value = State.Ambush;
+                                DebugText = "emboscada";
+                                break;
+                            }
+                        }
                         m_LingerTimer -= dt;
                         speed = 0f;
                         if (m_LingerTimer <= 0f) PickWander();
@@ -248,11 +354,22 @@ namespace Senal
             return ZoneLayout.Walkable(c.x, c.y, 0) ? p : pos;
         }
 
-        void StartChase(ulong client, Vector3 heardAt)
+        void StartChase(ulong client, Vector3 heardAt, bool mayFeint)
         {
             m_ChaseTarget = client;
             m_LastHeardPos = heardAt;
             m_LastHeardTime = Time.time;
+            if (mayFeint && TrickReady && Roll(Cfg.feintChance))
+            {
+                UsedTrick();
+                m_FeintPhase = 0;
+                m_FeintTimer = 2.2f;
+                m_Goal = heardAt;
+                m_HasGoal = true;
+                CurrentState.Value = State.Feint;
+                DebugText = "amago";
+                return;
+            }
             CurrentState.Value = State.Chase;
             m_HasGoal = true;
         }
@@ -262,6 +379,7 @@ namespace Senal
             m_Goal = pos;
             m_HasGoal = true;
             m_LingerTimer = 3f;
+            m_Arrived = false;
             m_ChaseTarget = NoiseSystem.NoSource;
             CurrentState.Value = State.Investigate;
         }
@@ -322,6 +440,7 @@ namespace Senal
             }
 
             if (CurrentState.Value == State.Pound) CurrentState.Value = m_ChaseTarget != NoiseSystem.NoSource ? State.Chase : State.Investigate;
+            // (Feint y Ambush no pasan por Pound: Feint pisa puertas igual que Chase.)
 
             var dir = Flat(target) - Flat(transform.position);
             if (dir.sqrMagnitude < 0.0001f) return;

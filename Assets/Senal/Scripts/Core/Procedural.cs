@@ -15,6 +15,9 @@ namespace Senal
         /// <summary>Capa para objetos que sólo ven las cámaras de seguridad (gancho "copias en cámaras").</summary>
         public const int LayerOnlySecurityCams = 30;
 
+        /// <summary>Capa que las cámaras de seguridad no ven (la criatura cuando "desaparece").</summary>
+        public const int LayerHiddenFromCams = 29;
+
         static Material Base
         {
             get

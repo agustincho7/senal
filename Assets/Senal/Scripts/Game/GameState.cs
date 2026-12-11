@@ -287,8 +287,11 @@ namespace Senal
             Power.Value -= Cfg.radarSweepCost;
             var c = CreatureAI.Instance;
             if (c == null) return;
+            var at = c.transform.position;
+            // Si "desapareció", el radar marca un lugar cualquiera: un eco falso.
+            if (c.Cloaked.Value) at = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.Find('M'), 10, m_Rng));
             float a = (float)m_Rng.NextDouble() * Mathf.PI * 2f, r = (float)m_Rng.NextDouble() * Cfg.radarSweepError;
-            RadarPingRpc(c.transform.position + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r), 1);
+            RadarPingRpc(at + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r), 1);
         }
 
         /// <summary>(Host) Los ruidos fuertes de la zona aparecen en el radar, sin decir qué fueron.</summary>

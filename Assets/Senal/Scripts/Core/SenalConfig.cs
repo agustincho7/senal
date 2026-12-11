@@ -55,6 +55,26 @@ namespace Senal
         [Tooltip("Segundos que sigue persiguiendo sin volver a escuchar al jugador.")]
         public float chaseMemorySeconds = 3.5f;
         public float killDistance = 1.3f;
+
+        [Header("Criatura impredecible (lo usa el host)")]
+        [Tooltip("Segundos mínimos entre una sorpresa y otra.")]
+        public float trickCooldown = 20f;
+        [Tooltip("Al llegar a investigar un ruido: chance de quedarse quieta y callada (emboscada).")]
+        [Range(0, 1)] public float ambushChance = 0.35f;
+        public float ambushMinSeconds = 6f;
+        public float ambushMaxSeconds = 14f;
+        [Tooltip("Durante la emboscada, si oye a alguien más cerca que esto, salta encima.")]
+        public float ambushPounceDistance = 9f;
+        [Tooltip("Al empezar a perseguir: chance de amagar (corre fuerte, frena y se va).")]
+        [Range(0, 1)] public float feintChance = 0.25f;
+        [Tooltip("Chance por segundo de abandonar la persecución e ir hacia otro ruido o a otra parte.")]
+        [Range(0, 1)] public float abandonChasePerSecond = 0.04f;
+        [Tooltip("Cada vez que usan la sirena, sube esta chance de que la ignore.")]
+        [Range(0, 1)] public float sirenHabituation = 0.2f;
+        [Range(0, 1)] public float sirenMaxIgnoreChance = 0.7f;
+        [Tooltip("Chance por minuto de desaparecer del radar y las cámaras un rato (el radar da una marca falsa).")]
+        [Range(0, 1)] public float cloakChancePerMinute = 0.5f;
+        public float cloakSeconds = 15f;
         [Tooltip("A cuántos metros la linterna empieza a parpadear por la criatura.")]
         public float flashlightFlickerRange = 12f;
         [Tooltip("Multiplica el volumen del micrófono antes de dárselo a la criatura.")]
