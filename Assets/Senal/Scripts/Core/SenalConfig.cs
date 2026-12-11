@@ -71,7 +71,9 @@ namespace Senal
         [Range(0, 1)] public float abandonChasePerSecond = 0.04f;
         [Tooltip("Cada vez que usan la sirena, sube esta chance de que la ignore.")]
         [Range(0, 1)] public float sirenHabituation = 0.2f;
-        [Range(0, 1)] public float sirenMaxIgnoreChance = 0.7f;
+        [Range(0, 1)] public float sirenMaxIgnoreChance = 0.85f;
+        [Tooltip("Cada cuántos segundos sin sirena se olvida de un uso (deja de estar acostumbrada).")]
+        public float sirenForgetSeconds = 90f;
         [Tooltip("Chance por minuto de desaparecer del radar y las cámaras un rato (el radar da una marca falsa).")]
         [Range(0, 1)] public float cloakChancePerMinute = 0.5f;
         public float cloakSeconds = 15f;
@@ -140,6 +142,10 @@ namespace Senal
         public float hintPreferAlone = 1f;
         public float hintAvoidMenace = 1.2f;
         public float hintRepeatPenalty = 0.8f;
+        [Tooltip("Si un jugador se lleva más de esta parte de la presión reciente, el Director manda la criatura hacia el que menos sufrió.")]
+        public float pressureRebalanceShare = 0.5f;
+        [Tooltip("Qué tan rápido suelta una persecución contra alguien que ya se llevó demasiada presión.")]
+        public float pressureAbandonPerSecond = 1.2f;
         [Tooltip("La criatura ve de cerca: a esta distancia siempre, y más lejos si tenés la linterna prendida y la mirás de frente.")]
         public float creatureSightRange = 4.5f;
         public float creatureFlashlightSightRange = 11f;

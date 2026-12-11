@@ -21,7 +21,25 @@ namespace Senal
         bool m_ResumeSearch, m_CheckUrgent, m_ForceAmbush;
         Vector3 m_PrevHeardPos;
         float m_LastSpeed;
+        State m_LoggedState;
+        string m_LoggedText = "";
         public int SearchLeft => m_Queue.Count;
+
+        // ---- para el banco de pruebas de la IA (host) ----
+        public Vector3 Goal => m_Goal;
+        /// <summary>Último lugar donde estimó que fuiste al perderte el rastro.</summary>
+        public Vector3 LastPredicted { get; private set; }
+        public ulong ChaseTarget => m_ChaseTarget;
+        public int CheckingLocker => CurrentState.Value == State.CheckLocker ? m_CheckLocker : -1;
+        public void BenchPlace(Vector3 pos)
+        {
+            transform.position = new Vector3(pos.x, 0f, pos.z);
+            m_Path.Clear();
+            m_PathGoalCell = new Vector2Int(-99, -99);
+            PickWander();
+        }
+        public void BenchChase(SenalPlayer p) => StartChase(p.Id, p.transform.position, false);
+        public void BenchEndGrace() => m_GraceUntil = 0f;
         public string DebugMove => $"celda {ZoneLayout.WorldToCell(transform.position)} meta {ZoneLayout.WorldToCell(m_Goal)} camino {m_Path.Count}/{m_PathIndex} estado {CurrentState.Value} vel {m_LastSpeed:0.0}";
         public string SearchInfo { get; private set; } = "";
         bool Knows(CreatureDirector.Skill s) => Director != null && Director.Knows(s);
@@ -124,6 +142,7 @@ namespace Senal
                     predicted = p;
                 }
             }
+            LastPredicted = predicted;
             bool dark = target != null && !target.FlashlightOn.Value;
             Director?.RecordEscape(m_LastHeardPos, dark);
 
@@ -239,7 +258,8 @@ namespace Senal
 
         // ---- sorpresas (host) ----
         float m_TrickReadyAt, m_AmbushUntil, m_FeintTimer, m_BurstUntil, m_CloakUntil;
-        int m_FeintPhase, m_SirenUses, m_LastSirenSeen = -1;
+        int m_FeintPhase, m_LastSirenSeen = -1;
+        float m_SirenUses;
         bool m_IgnoreThisSiren, m_Arrived;
         Vector3 m_OtherNoisePos;
         float m_OtherNoiseTime = -99f;
@@ -257,7 +277,7 @@ namespace Senal
         float m_RepathTimer, m_LingerTimer, m_PoundTimer, m_LastHeardTime, m_KillCooldown;
         ulong m_ChaseTarget = NoiseSystem.NoSource;
         bool m_HasGoal;
-        readonly System.Random m_Rng = new System.Random();
+        System.Random m_Rng = SenalRandom.Make();
 
         /// <summary>Texto para el overlay de depuración (F3, sólo host).</summary>
         public string DebugText { get; private set; } = "";
@@ -333,6 +353,13 @@ namespace Senal
             var gs = GameState.Instance;
             if (gs == null || !gs.IsNight) return;
             Think(gs, Time.deltaTime);
+            if (CurrentState.Value != m_LoggedState || (DebugText != m_LoggedText && !DebugText.StartsWith("oyó ")))
+            {
+                CreatureLog.Event($"CRIATURA {m_LoggedState} -> {CurrentState.Value}: {DebugText}{(SearchInfo.Length > 0 ? " (" + SearchInfo + ")" : "")}");
+                m_LoggedState = CurrentState.Value;
+                m_LoggedText = DebugText;
+            }
+            CreatureLog.Tick(this);
         }
 
         void UpdateVisual()
@@ -398,9 +425,11 @@ namespace Senal
             }
 
             // Sirena: cada vez que la usan se acostumbra un poco más.
+            // (y si dejan de usarla un buen rato, se le va olvidando)
+            m_SirenUses = Mathf.Max(0f, m_SirenUses - dt / Mathf.Max(1f, cfg.sirenForgetSeconds));
             if (gs.ActiveSiren.Value >= 0 && m_LastSirenSeen < 0)
             {
-                m_SirenUses++;
+                m_SirenUses += 1f;
                 m_IgnoreThisSiren = Roll(Mathf.Min(cfg.sirenMaxIgnoreChance, (m_SirenUses - 1) * cfg.sirenHabituation))
                     || (Knows(CreatureDirector.Skill.IgnoreDecoys) && Roll(cfg.learnedDecoyIgnoreChance));
             }
@@ -530,6 +559,15 @@ namespace Senal
                         {
                             // Lo perdió: va al último lugar donde lo escuchó y se queda olfateando.
                             StartSmartSearch(p);
+                            break;
+                        }
+                        // El Director no quiere que sufra siempre el mismo: si este ya se llevó mucha presión, lo suelta.
+                        float over = Director != null ? Mathf.Max(0f, Director.PressureShare(p.Id) - cfg.pressureRebalanceShare * 0.7f) : 0f;
+                        if (over > 0f && d > 6f && Roll(over * cfg.pressureAbandonPerSecond * dt))
+                        {
+                            PickWander();
+                            Director.RequestRebalance();
+                            DebugText = $"el Director le hace soltar a {p.DisplayName} (ya sufrió mucho)";
                             break;
                         }
                         // A veces se aburre y se va: hacia otro ruido o a cualquier lado.
@@ -724,6 +762,8 @@ namespace Senal
             }
             CurrentState.Value = State.Chase;
             m_HasGoal = true;
+            m_Queue.Clear();
+            SearchInfo = "";
         }
 
         void SetInvestigate(Vector3 pos)

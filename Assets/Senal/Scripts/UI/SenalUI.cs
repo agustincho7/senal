@@ -394,6 +394,7 @@ namespace Senal
                     }
                 }
             }
+            if (CreatureLog.CurrentFile.Length > 0) sb.AppendLine("bitácora: " + System.IO.Path.GetFileName(CreatureLog.CurrentFile));
             sb.AppendLine("ruidos recientes:");
             foreach (var n in NoiseSystem.Recent)
             {

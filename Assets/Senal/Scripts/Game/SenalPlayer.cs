@@ -31,6 +31,8 @@ namespace Senal
         /// <summary>Bot de campo controlado por el host (para probar solo). Se fija antes de aparecer.</summary>
         public NetworkVariable<bool> IsBotVar = new NetworkVariable<bool>(false);
         public bool IsBot => IsBotVar.Value || m_BotLocal;
+        /// <summary>(Host, banco de pruebas) La criatura no lo puede matar.</summary>
+        public bool BenchImmortal;
         bool m_BotLocal;
         /// <summary>Identidad del jugador: el id de cliente, o uno propio para los bots (que son del host).</summary>
         public ulong Id => IsBot ? 1000UL + NetworkObjectId : OwnerClientId;

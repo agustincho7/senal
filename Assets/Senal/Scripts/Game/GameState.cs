@@ -224,6 +224,7 @@ namespace Senal
             m_DoorCooldown[door] = Time.time + Cfg.doorCooldown;
             Power.Value -= Cfg.doorCost;
             DoorsClosed.Value ^= 1 << door;
+            CreatureLog.Event($"OPERADOR {(IsDoorClosed(door) ? "cerró" : "abrió")} {ZoneLayout.DoorNames[door]}");
             var pos = ZoneLayout.CellCenter(ZoneLayout.Doors[door]);
             bool closing = IsDoorClosed(door);
             NoiseSystem.Emit(pos, Cfg.doorSlamNoise + (closing ? Cfg.doorSlamExtraNoise : 0f), NoiseKind.Door);
@@ -241,6 +242,7 @@ namespace Senal
             if (Power.Value < Cfg.sirenCost) { Announce("No hay energía para la sirena.", true); return; }
             Power.Value -= Cfg.sirenCost;
             ActiveSiren.Value = siren;
+            CreatureLog.Event($"OPERADOR sirena {ZoneLayout.SirenNames[siren]}");
             m_SirenTimer = Cfg.sirenDuration;
             m_SirenNoiseTimer = 0f;
         }
@@ -273,6 +275,7 @@ namespace Senal
             m_MarkCooldownUntil = Time.time + Cfg.markCooldown;
             Power.Value -= Cfg.markCost;
             ps.revealUntil = NightTime.Value + Cfg.markDuration;
+            CreatureLog.Event($"OPERADOR baliza en la pieza {piece + 1}");
             Pieces[piece] = ps;
             NoiseSystem.Emit(ps.position, Cfg.markNoise, NoiseKind.Bang);
             PlayBeaconRpc(ps.position + Vector3.up);
@@ -354,6 +357,7 @@ namespace Senal
             if (Vector3.Distance(Flat(me.transform.position), ZoneLayout.LockerFront(i)) > 2.6f) return;
             if (LockerOccupant(i) != null) { AnnounceTo(me, "Ese armario está ocupado."); return; }
             me.HiddenIn.Value = i;
+            CreatureLog.Event($"ARMARIO {me.DisplayName} se metió en el armario {i + 1}");
             me.TeleportOwnerRpc(ZoneLayout.LockerPos(i), ZoneLayout.LockerYaw(i));
             PlayLockerRpc(i);
             NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.Id);
@@ -369,6 +373,7 @@ namespace Senal
             if (me == null || me.HiddenIn.Value < 0) return;
             int i = me.HiddenIn.Value;
             me.HiddenIn.Value = -1;
+            CreatureLog.Event($"ARMARIO {me.DisplayName} salió del armario {i + 1}");
             me.TeleportOwnerRpc(ZoneLayout.LockerFront(i), ZoneLayout.LockerYaw(i));
             PlayLockerRpc(i);
             NoiseSystem.Emit(ZoneLayout.LockerFront(i), 0.25f, NoiseKind.Door, me.Id);
@@ -381,6 +386,7 @@ namespace Senal
         public void Gasp(SenalPlayer me)
         {
             if (me == null || !me.Alive.Value || me.HiddenIn.Value < 0) return;
+            CreatureLog.Event($"JADEO {me.DisplayName} se quedó sin aire en el armario {me.HiddenIn.Value + 1}");
             NoiseSystem.Emit(ZoneLayout.LockerFront(me.HiddenIn.Value), Cfg.gaspNoise, NoiseKind.Voice, me.Id);
             PlayGaspRpc(me.transform.position + Vector3.up * 1.5f);
         }
@@ -548,6 +554,7 @@ namespace Senal
             if (Vector3.Distance(origin, me.transform.position) > 3f) origin = me.transform.position + Vector3.up * 1.6f;
             dir = dir.sqrMagnitude > 0.01f ? dir.normalized : me.transform.forward;
             me.Firecrackers.Value--;
+            CreatureLog.Event($"PETARDO de {me.DisplayName}");
             float dist = Cfg.throwDistance;
             var land = origin + dir * dist;
             if (Physics.Raycast(origin, dir, out var hit, dist, ~0, QueryTriggerInteraction.Ignore)) land = hit.point - dir * 0.4f;
@@ -663,6 +670,7 @@ namespace Senal
             Pieces[i] = ps;
             player.CarriedPiece.Value = -1;
             Delivered.Value++;
+            CreatureLog.Event($"PIEZA entregada por {player.DisplayName} ({Delivered.Value}/{PiecesTotal.Value})");
             SenalEvents.RaiseDelivered(Delivered.Value);
             Announce($"{player.DisplayName} conectó una pieza a la antena ({Delivered.Value}/{PiecesTotal.Value}).", false);
         }
@@ -719,7 +727,7 @@ namespace Senal
         {
             if (!IsServer || CurrentPhase.Value != Phase.Lobby) return;
             var cfg = Cfg;
-            m_Rng = new System.Random();
+            m_Rng = SenalRandom.Make();
             Power.Value = cfg.startPower;
             BlownFuses.Value = 0;
             LightsOn.Value = false;
@@ -757,6 +765,7 @@ namespace Senal
                 pool.RemoveAt(k);
             }
 
+            CreatureLog.BeginNight();
             DroneState.Value = DroneDocked;
             DroneBattery.Value = 1f;
             DroneReadyAt.Value = 0f;
@@ -789,8 +798,12 @@ namespace Senal
             foreach (var h in HookRegistry.ServerHooks) h.OnNightStarted();
         }
 
-        void EndNight(bool won)
+        /// <summary>(Banco de pruebas) Termina la noche por tiempo.</summary>
+        public void BenchEndNight(string label) { if (IsNight) EndNight(false, label); }
+
+        void EndNight(bool won, string label = null)
         {
+            CreatureLog.EndNight(label ?? (won ? "GANARON" : "PERDIERON"));
             ClearPending();
             DroneState.Value = DroneDocked;
             CurrentPhase.Value = won ? Phase.Won : Phase.Lost;
@@ -822,7 +835,9 @@ namespace Senal
         public void Kill(SenalPlayer player, string cause)
         {
             if (!IsServer || !player.Alive.Value) return;
+            if (player.BenchImmortal) { CreatureLog.Event($"(inmortal) {player.DisplayName} habría muerto: {cause}"); return; }
             player.Alive.Value = false;
+            CreatureLog.Event($"MUERTE {player.DisplayName} {cause}");
             player.HiddenIn.Value = -1;
             DropCarried(player.Id, player.transform.position);
             player.CarriedPiece.Value = -1;

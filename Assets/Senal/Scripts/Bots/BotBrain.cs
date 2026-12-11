@@ -16,7 +16,7 @@ namespace Senal
 
         SenalPlayer m_P;
         CharacterController m_Cc;
-        readonly System.Random m_Rng = new System.Random();
+        readonly System.Random m_Rng = SenalRandom.Make();
         readonly List<Vector2Int> m_Path = new List<Vector2Int>();
         int m_StuckCount;
         int m_PathIdx, m_PathDoors = -1, m_TargetPiece = -1, m_TargetLocker = -1, m_FavLocker = -1;
@@ -29,6 +29,18 @@ namespace Senal
         bool Roll(float p) => m_Rng.NextDouble() < p;
         float Rand(float a, float b) => a + (float)m_Rng.NextDouble() * (b - a);
         static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
+        // ---- banco de pruebas ----
+        /// <summary>Títere: no decide nada, sólo va adonde le ordenan (sin hacer ruido salvo al correr).</summary>
+        public bool Puppet;
+        /// <summary>No agarra piezas (para que la partida no termine sola).</summary>
+        public bool IgnorePieces;
+        /// <summary>Si es >= 0, reemplaza botHideChance.</summary>
+        public float HideChanceOverride = -1f;
+        public int Unsticks { get; private set; }
+        public void Order(Vector3 goal, bool sprint) { Current = Mode.Explore; m_Goal = Flat(goal); m_HasGoal = true; m_Sprint = sprint; }
+        public void Halt() { m_HasGoal = false; }
+        public bool HasArrived(float r) => Arrived(r);
 
         public string DebugInfo => $"celda {ZoneLayout.WorldToCell(transform.position)} meta {ZoneLayout.WorldToCell(m_Goal)} ({(m_HasGoal ? "sí" : "no")}) camino {m_Path.Count}/{m_PathIdx} cc {m_Cc.enabled} y {transform.position.y:0.0}";
 
@@ -62,6 +74,13 @@ namespace Senal
             var c = CreatureAI.Instance;
             float dc = c != null ? Vector3.Distance(Flat(c.transform.position), Flat(transform.position)) : 999f;
 
+            if (Puppet)
+            {
+                if (m_P.HiddenIn.Value >= 0) { if (m_Cc.enabled) m_Cc.enabled = false; return; }
+                if (!m_Cc.enabled) m_Cc.enabled = true;
+                if (m_HasGoal) { if (Arrived(0.8f)) m_HasGoal = false; else Move(gs, dt); }
+                return;
+            }
             if (m_P.HiddenIn.Value >= 0) { HiddenUpdate(gs, c, dc, dt); return; }
             if (Current == Mode.Hidden) SetMode(Mode.Explore);
             if (!m_Cc.enabled) m_Cc.enabled = true;
@@ -126,7 +145,7 @@ namespace Senal
             if (m_FavLocker >= 0 && Vector3.Distance(ZoneLayout.LockerFront(m_FavLocker), Flat(transform.position)) < 16f && Roll(Cfg.botRepeatLockerChance))
                 pick = m_FavLocker;
             if (pick < 0) pick = ZoneLayout.NearestLocker(transform.position, 11f);
-            if (pick >= 0 && gs.LockerOccupant(pick) == null && Roll(Cfg.botHideChance))
+            if (pick >= 0 && gs.LockerOccupant(pick) == null && Roll(HideChanceOverride >= 0f ? HideChanceOverride : Cfg.botHideChance))
             {
                 m_TargetLocker = pick;
                 SetMode(Mode.GoHide);
@@ -153,6 +172,7 @@ namespace Senal
 
         void ThinkTask(GameState gs)
         {
+            if (IgnorePieces) { ExploreOnly(); return; }
             // Llevo pieza: a la antena.
             if (m_P.CarriedPiece.Value >= 0)
             {
@@ -191,6 +211,16 @@ namespace Senal
                 m_Goal = Flat(gs.Pieces[bestP].position); m_HasGoal = true;
                 return;
             }
+            if (Current != Mode.Explore) SetMode(Mode.Explore);
+            if (!m_HasGoal || Arrived(1.5f))
+            {
+                m_Goal = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(transform.position), 8, m_Rng));
+                m_HasGoal = true;
+            }
+        }
+
+        void ExploreOnly()
+        {
             if (Current != Mode.Explore) SetMode(Mode.Explore);
             if (!m_HasGoal || Arrived(1.5f))
             {
@@ -283,6 +313,7 @@ namespace Senal
                         transform.position = ZoneLayout.CellCenter(to) + Vector3.up * 0.1f;
                         m_Cc.enabled = true;
                         m_StuckCount = 0;
+                        Unsticks++;
                     }
                     else m_HasGoal = false;
                     if (Current == Mode.GoHide && m_StuckCount == 0) SetMode(Mode.Flee);

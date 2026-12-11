@@ -25,6 +25,15 @@ namespace Senal
         public readonly Dictionary<int, int> LockerUses = new Dictionary<int, int>();
         public readonly List<Vector3> EscapeSpots = new List<Vector3>();
         public int Hides { get; private set; }
+        public int HintCount { get; private set; }
+        public int RelaxCount { get; private set; }
+        public readonly Dictionary<ulong, int> HintsPerPlayer = new Dictionary<ulong, int>();
+        /// <summary>Distancia entre el centro de la última pista y el jugador elegido.</summary>
+        public float LastHintError { get; private set; }
+        /// <summary>Presión reciente por jugador (amenaza acumulada que se va olvidando en ~1 minuto).</summary>
+        public readonly Dictionary<ulong, float> RecentPressure = new Dictionary<ulong, float>();
+        public int Rebalances { get; private set; }
+        float m_NextRebalance;
         public int Decoys { get; private set; }
         public int Escapes { get; private set; }
         public int DarkEscapes { get; private set; }
@@ -57,12 +66,14 @@ namespace Senal
             if (Time.time - m_LastDecoy < 8f) return;
             m_LastDecoy = Time.time;
             Decoys++;
+            CreatureLog.Event($"SEÑUELO la distrajeron ({Decoys} en total)");
             if (Decoys >= Cfg.learnDecoysToIgnore) Learn(Skill.IgnoreDecoys);
         }
 
         public void RecordEscape(Vector3 at, bool dark)
         {
             Escapes++;
+            CreatureLog.Event($"ESCAPE perdió el rastro en {ZoneLayout.WorldToCell(at)}{(dark ? " (linterna apagada)" : "")}");
             EscapeSpots.Add(at);
             if (EscapeSpots.Count > 8) EscapeSpots.RemoveAt(0);
             if (dark) DarkEscapes++;
@@ -76,6 +87,7 @@ namespace Senal
             string line = $"min {(GameState.Instance != null ? GameState.Instance.NightTime.Value : Time.time) / 60f:0.0}: aprendió que {SkillNames[(int)s]}";
             LearnLog.Add(line);
             Debug.Log("[Señal] Criatura " + line);
+            CreatureLog.Event("APRENDIZAJE " + line);
         }
 
         public Mood Phase { get; private set; } = Mood.Hunt;
@@ -141,6 +153,8 @@ namespace Senal
                 m = Mathf.Clamp(m, 0f, cfg.menaceMax);
                 Menace[p.Id] = m;
                 maxMenace = Mathf.Max(maxMenace, m);
+                RecentPressure.TryGetValue(p.Id, out float rp);
+                RecentPressure[p.Id] = rp * Mathf.Exp(-dt / 60f) + m * dt;
             }
             if (anyNear) m_LastPresence = Time.time;
             if (grace || !cfg.directorEnabled) return;
@@ -153,7 +167,7 @@ namespace Senal
                     Phase = Mood.Hunt;
                     m_LastPresence = Time.time;
                     m_NextHint = Time.time + cfg.hintIntervalSeconds * 0.5f;
-                    LastHint = "fin del respiro";
+                    LastHint = "fin del respiro"; CreatureLog.Event("DIRECTOR fin del respiro: vuelve a cazar");
                 }
                 return;
             }
@@ -162,16 +176,22 @@ namespace Senal
             if (maxMenace >= cfg.menaceMax)
             {
                 Phase = Mood.Relax;
+                RelaxCount++;
                 float secs = Mathf.Lerp(cfg.relaxMinSeconds, cfg.relaxMaxSeconds, (float)m_Rng.NextDouble());
                 PhaseEndsAt = Time.time + secs;
                 var far = FarPoint(cpos);
                 c.DirectorRetreat(far, secs);
-                LastHint = $"respiro {secs:0}s, se va lejos";
+                LastHint = $"respiro {secs:0}s, se va lejos"; CreatureLog.Event($"DIRECTOR pico de tensión ({maxMenace:0}): respiro de {secs:0}s, la manda a {ZoneLayout.WorldToCell(far)}");
                 // Que el medidor no vuelva a disparar apenas termine.
+                foreach (var kv in Menace) if (kv.Value >= cfg.menaceMax) m_LastTarget = kv.Key; // que la próxima pista sea para otro
                 var keys = new List<ulong>(Menace.Keys);
                 foreach (var k in keys) Menace[k] = Mathf.Min(Menace[k], cfg.menaceMax * 0.6f);
                 return;
             }
+
+            // Reparto de presión: si uno se está llevando casi toda la presión y la criatura no está
+            // persiguiendo, la manda hacia el que menos sufrió.
+            if (Time.time >= m_NextRebalance && TryRebalance(c)) return;
 
             // Pistas: sólo si anda sin rumbo, y más seguido si hace mucho que nadie la ve.
             bool bored = BoredFor > cfg.boredSeconds;
@@ -196,7 +216,61 @@ namespace Senal
             LastHintCenter = center;
             LastHintRadius = radius;
             LastHint = $"pista: zona de {target.DisplayName} (radio {radius:0} m{(bored ? ", aburrida" : "")})";
+            CreatureLog.Event($"DIRECTOR {LastHint} -> centro {ZoneLayout.WorldToCell(center)}, {target.DisplayName} está en {ZoneLayout.WorldToCell(target.transform.position)}");
+            HintCount++;
+            HintsPerPlayer.TryGetValue(target.Id, out int hc);
+            HintsPerPlayer[target.Id] = hc + 1;
+            LastHintError = Vector3.Distance(Flat(center), Flat(target.transform.position));
             c.DirectorHint(center, radius);
+        }
+
+        /// <summary>Parte de la presión reciente que se lleva este jugador (0 a 1).</summary>
+        public float PressureShare(ulong id)
+        {
+            float sum = 0f; int alive = 0;
+            foreach (var p in SenalPlayer.All)
+            {
+                if (!p.Alive.Value || p.IsOperatorRole) continue;
+                alive++;
+                RecentPressure.TryGetValue(p.Id, out float rp); sum += rp;
+            }
+            if (alive < 2 || sum < Cfg.menaceMax * 5f) return 0f;
+            RecentPressure.TryGetValue(id, out float mine);
+            return mine / sum;
+        }
+
+        public void RequestRebalance() => m_NextRebalance = 0f;
+
+        bool TryRebalance(CreatureAI c)
+        {
+            var cfg = Cfg;
+            var st = c.CurrentState.Value;
+            if (st != CreatureAI.State.Wander && st != CreatureAI.State.Search && st != CreatureAI.State.Investigate) return false;
+            float sum = 0f, max = 0f;
+            SenalPlayer least = null; float leastP = float.MaxValue; int alive = 0;
+            foreach (var p in SenalPlayer.All)
+            {
+                if (!p.Alive.Value || p.IsOperatorRole || !ZoneLayout.InZone(p.transform.position)) continue;
+                alive++;
+                RecentPressure.TryGetValue(p.Id, out float rp);
+                sum += rp; max = Mathf.Max(max, rp);
+                if (rp < leastP) { leastP = rp; least = p; }
+            }
+            if (alive < 2 || sum < cfg.menaceMax * 5f || max / sum < cfg.pressureRebalanceShare || least == null) return false;
+            m_NextRebalance = Time.time + cfg.hintIntervalSeconds;
+            Rebalances++;
+            float radius = cfg.hintRadiusMax * 0.75f;
+            var cell = ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(least.transform.position), Mathf.CeilToInt(radius / ZoneLayout.CellSize), m_Rng);
+            var center = ZoneLayout.CellCenter(cell);
+            m_LastTarget = least.Id;
+            LastHint = $"reparte la presión: zona de {least.DisplayName}";
+            HintCount++;
+            HintsPerPlayer.TryGetValue(least.Id, out int hc);
+            HintsPerPlayer[least.Id] = hc + 1;
+            LastHintError = Vector3.Distance(Flat(center), Flat(least.transform.position));
+            CreatureLog.Event($"DIRECTOR {LastHint} ({least.DisplayName} lleva {leastP / sum:P0} de la presión) -> centro {ZoneLayout.WorldToCell(center)}");
+            c.DirectorHint(center, radius);
+            return true;
         }
 
         SenalPlayer PickTarget()
