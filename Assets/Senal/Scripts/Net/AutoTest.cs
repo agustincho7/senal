@@ -59,6 +59,26 @@ namespace Senal
             gs.RadarSweepRpc();
             yield return new WaitForSeconds(0.5f);
             Check($"Barrido de radar ({GameState.RadarPings.Count - before} marca, energía {power:0.0} -> {gs.Power.Value:0.0})", GameState.RadarPings.Count > before && gs.Power.Value < power);
+
+            // Dron
+            var map = new System.Collections.Generic.List<MapBlip>();
+            new DefaultMapSource().CollectBlips(map);
+            Check("El mapa no muestra jugadores sin dron ni cámara cerca", !map.Exists(b => b.isPlayer) || !SenalConfig.Get.mapHidesPlayers);
+            gs.DroneLaunchRpc(true);
+            yield return new WaitForSeconds(0.5f);
+            Check("El dron despega", gs.DroneFlyingNow);
+            var dpos = gs.DronePos.Value;
+            gs.DroneInputRpc(1, 0);
+            yield return new WaitForSeconds(1.5f);
+            gs.DroneInputRpc(0, 0);
+            Check($"El dron avanza ({Vector3.Distance(dpos, gs.DronePos.Value):0.0} m) y gasta batería ({gs.DroneBattery.Value * 100f:0}%)", Vector3.Distance(dpos, gs.DronePos.Value) > 1f && gs.DroneBattery.Value < 1f);
+            int doors = gs.DoorsClosed.Value;
+            gs.ToggleDoorRpc(1);
+            yield return new WaitForSeconds(0.3f);
+            Check("Con el dron volando no se usan puertas", gs.DoorsClosed.Value == doors);
+            gs.DroneLaunchRpc(false);
+            yield return new WaitForSeconds(0.3f);
+            Check("El dron aterriza", !gs.DroneFlyingNow);
             Debug.Log("[Prueba] Fin.");
         }
 

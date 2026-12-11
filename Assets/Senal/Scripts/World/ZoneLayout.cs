@@ -128,6 +128,9 @@ namespace Senal
         public static Vector2Int[] Doors => new[] { Find('a'), Find('b'), Find('c') };
         public static Vector2Int[] Sirens => new[] { Find('R'), Find('T') };
         public static Vector2Int[] Cameras => new[] { Find('1'), Find('2'), Find('3') };
+        /// <summary>Altavoces del Operador: en cada cámara y cada sirena.</summary>
+        public static Vector2Int[] Speakers => new[] { Find('1'), Find('2'), Find('3'), Find('R'), Find('T') };
+        public static readonly string[] SpeakerNames = { "Altavoz cam 1", "Altavoz cam 2", "Altavoz cam 3", "Altavoz centro", "Altavoz este" };
         public static readonly string[] SirenNames = { "Sirena centro", "Sirena este" };
         public static readonly string[] DoorNames = { "Puerta A (noroeste)", "Puerta B (sudeste)", "Puerta C (noreste)" };
 

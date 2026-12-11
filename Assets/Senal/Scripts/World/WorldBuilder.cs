@@ -35,6 +35,7 @@ namespace Senal
         void Awake()
         {
             Instance = this;
+            gameObject.AddComponent<DroneView>();
             BuildZone();
             BuildBunker();
             SetupAtmosphere();
@@ -336,7 +337,15 @@ namespace Senal
 
             // Reflectores
             bool lights = gs != null && gs.LightsOn.Value && gs.FuseOk(FuseFlags.Lights) && gs.HasPower;
-            foreach (var l in m_Floodlights) l.enabled = lights;
+            bool ghost = Time.time < GameState.GhostFlickerUntil;
+            foreach (var l in m_Floodlights)
+            {
+                bool on = lights;
+                // Un fantasma cerca: el reflector se prende y apaga solo.
+                if (ghost && Vector3.Distance(l.transform.position, GameState.GhostFlickerPos) < cfg.ghostFlickerRange + 6f)
+                    on = Mathf.PerlinNoise(Time.time * 12f, l.transform.position.x * 0.37f + l.transform.position.z * 0.11f) > 0.5f;
+                l.enabled = on;
+            }
 
             // Sirenas
             for (int i = 0; i < 2; i++)
@@ -386,6 +395,41 @@ namespace Senal
         }
 
         // ================= utilidades =================
+        /// <summary>Petardo: cae, chisporrotea y explota (el ruido para la criatura lo pone el host).</summary>
+        public static void SpawnFirecracker(Vector3 at, float fuse)
+        {
+            var go = Procedural.Prim(PrimitiveType.Cylinder, "Petardo", null, at + Vector3.up * 0.1f, new Vector3(0.12f, 0.12f, 0.12f), new Color(0.9f, 0.1f, 0.1f), false, 0.5f);
+            var spark = new GameObject("Chispa").AddComponent<Light>();
+            spark.transform.SetParent(go.transform, false);
+            spark.transform.localPosition = Vector3.up * 2f;
+            spark.type = LightType.Point;
+            spark.color = new Color(1f, 0.7f, 0.2f);
+            spark.range = 3f;
+            spark.intensity = 1f;
+            Instance.StartCoroutine(Instance.FirecrackerFx(go, spark, fuse));
+        }
+
+        System.Collections.IEnumerator FirecrackerFx(GameObject go, Light spark, float fuse)
+        {
+            var hiss = Procedural.Source(go, Procedural.HissClip, true, 1f, 15f, 0.6f);
+            hiss.Play();
+            float t = 0f;
+            while (t < fuse)
+            {
+                t += Time.deltaTime;
+                spark.intensity = 0.5f + Random.value * 1.5f;
+                yield return null;
+            }
+            PlayOneShot3D(Procedural.BangClip, go.transform.position + Vector3.up, 1f);
+            PlayOneShot3D(Procedural.SlamClip, go.transform.position + Vector3.up, 0.8f);
+            spark.range = 14f;
+            spark.intensity = 8f;
+            Destroy(go.GetComponent<Renderer>());
+            hiss.Stop();
+            yield return new WaitForSeconds(0.12f);
+            Destroy(go);
+        }
+
         public static void PlayOneShot3D(AudioClip clip, Vector3 pos, float volume)
         {
             var go = new GameObject("Sonido");

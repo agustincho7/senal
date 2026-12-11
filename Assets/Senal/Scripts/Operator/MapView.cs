@@ -146,9 +146,15 @@ namespace Senal
                     });
                 }
             }
+            var cfg = SenalConfig.Get;
+            bool drone = gs.DroneFlyingNow;
+            if (drone)
+                blips.Add(new MapBlip { worldPosition = gs.DronePos.Value, color = new Color(0.3f, 1f, 1f), label = $"DRON {gs.DroneBattery.Value * 100f:0}%" });
+            var cams = ZoneLayout.Cameras;
             foreach (var pl in SenalPlayer.All)
             {
                 if (pl.IsOperatorRole || !ZoneLayout.InZone(pl.transform.position)) continue;
+                if (cfg.mapHidesPlayers && !Seen(gs, pl.transform.position, drone, cams, cfg)) continue;
                 blips.Add(new MapBlip
                 {
                     worldPosition = pl.transform.position,
@@ -157,6 +163,21 @@ namespace Senal
                     isPlayer = true
                 });
             }
+        }
+
+        /// <summary>El Operador sólo ve a un jugador en el mapa si lo tiene cerca del dron o de una cámara que anda.</summary>
+        static bool Seen(GameState gs, Vector3 pos, bool drone, Vector2Int[] cams, SenalConfig cfg)
+        {
+            pos.y = 0f;
+            if (drone)
+            {
+                var d = gs.DronePos.Value; d.y = 0f;
+                if (Vector3.Distance(d, pos) < cfg.droneRevealRange) return true;
+            }
+            if (gs.CamerasOnline)
+                foreach (var c in cams)
+                    if (Vector3.Distance(ZoneLayout.CellCenter(c), pos) < cfg.cameraRevealRange) return true;
+            return false;
         }
     }
 }

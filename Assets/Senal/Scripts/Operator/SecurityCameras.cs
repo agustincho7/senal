@@ -56,13 +56,16 @@ namespace Senal
 
         internal static void ClearLights() => s_IrLights.Clear();
 
-        public static string Name(int i) => "CAM " + (i + 1);
+        public static string Name(int i) => i == DroneView.CameraIndex ? "DRON" : "CAM " + (i + 1);
+
+        static bool DroneUp => GameState.Instance != null && GameState.Instance.DroneFlyingNow;
 
         /// <summary>Estática de 0 a 1: sin energía, fusible, criatura cerca o un gancho.</summary>
         public static float StaticLevel(int i)
         {
             var gs = GameState.Instance;
             if (gs == null || !gs.CamerasOnline) return 1f;
+            if (i == DroneView.CameraIndex && !gs.DroneFlyingNow) return 1f;
             float level = 0.06f;
             var c = CreatureAI.Instance;
             if (c != null && i < Cams.Count && Cams[i] != null)
@@ -84,7 +87,7 @@ namespace Senal
             for (int i = 0; i < Cams.Count; i++)
             {
                 if (Cams[i] == null) continue;
-                Cams[i].enabled = online && i == Selected;
+                Cams[i].enabled = online && i == Selected && (i != DroneView.CameraIndex || DroneUp);
                 s_IrLights[i].enabled = active;
             }
             if (online && Selected < Cams.Count && Cams[Selected] != null)

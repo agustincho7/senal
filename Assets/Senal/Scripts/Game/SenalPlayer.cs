@@ -28,6 +28,7 @@ namespace Senal
         public NetworkVariable<bool> Alive = new NetworkVariable<bool>(true);
         public NetworkVariable<int> CarriedPiece = new NetworkVariable<int>(-1);
         public NetworkVariable<bool> FlashlightOn = new NetworkVariable<bool>(true, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+        public NetworkVariable<int> Firecrackers = new NetworkVariable<int>(0);
         public NetworkVariable<float> LookPitch = new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
 
         public string DisplayName
@@ -50,8 +51,12 @@ namespace Senal
         /// <summary>Cerca de la criatura la linterna parpadea (más cuanto más cerca).</summary>
         bool FlickerOff()
         {
+            if (IsOperatorRole) return false;
+            // Susto de un fantasma cerca
+            if (Time.time < GameState.GhostFlickerUntil && Vector3.Distance(GameState.GhostFlickerPos, transform.position) < Cfg.ghostFlickerRange)
+                return Mathf.PerlinNoise(Time.time * 14f, OwnerClientId * 1.7f) < 0.5f;
             var c = CreatureAI.Instance;
-            if (c == null || IsOperatorRole) return false;
+            if (c == null) return false;
             float d = Vector3.Distance(c.transform.position, transform.position);
             float k = 1f - d / Cfg.flashlightFlickerRange;
             if (k <= 0f) return false;
@@ -135,6 +140,38 @@ namespace Senal
 
         static string Truncate(string s, int n) => string.IsNullOrEmpty(s) ? "" : (s.Length <= n ? s : s.Substring(0, n));
 
+        Vector3 m_ShoveVelocity;
+
+        [Rpc(SendTo.Owner)]
+        public void ShoveOwnerRpc(Vector3 velocity)
+        {
+            m_ShoveVelocity = velocity;
+        }
+
+        [Rpc(SendTo.Owner)]
+        public void FlashlightOffOwnerRpc()
+        {
+            FlashlightOn.Value = false;
+            GameState.Announcements.Add(("¡Alguien te apagó la linterna! (F para prenderla)", Time.time));
+        }
+
+        /// <summary>El compañero vivo más cercano adelante, a menos de "range".</summary>
+        SenalPlayer TeammateInFront(float range)
+        {
+            SenalPlayer best = null;
+            float bestD = range;
+            foreach (var p in All)
+            {
+                if (p == this || !p.Alive.Value || p.IsOperatorRole) continue;
+                var to = p.transform.position - transform.position; to.y = 0f;
+                float d = to.magnitude;
+                if (d > bestD || d < 0.01f) continue;
+                if (Vector3.Dot(to / d, transform.forward) < 0.3f) continue;
+                best = p; bestD = d;
+            }
+            return best;
+        }
+
         [Rpc(SendTo.Owner)]
         public void TeleportOwnerRpc(Vector3 position, float yaw)
         {
@@ -212,6 +249,12 @@ namespace Senal
                 transform.position += fly * dt;
                 SetCranking(false);
                 Focus = null;
+                var g = GameState.Instance;
+                if (input && g != null && g.IsNight)
+                {
+                    if (Inp.Down(KeyCode.E)) g.GhostFlickerRpc();
+                    if (Inp.Down(KeyCode.G)) g.GhostKnockRpc();
+                }
                 return;
             }
             if (!m_Cc.enabled) m_Cc.enabled = true;
@@ -221,6 +264,9 @@ namespace Senal
             if (m_Cc.isGrounded) m_VerticalVelocity = -1f;
             else m_VerticalVelocity -= 20f * dt;
             move.y = m_VerticalVelocity;
+            // Empujón: un impulso que se apaga rápido.
+            move += m_ShoveVelocity;
+            m_ShoveVelocity = Vector3.MoveTowards(m_ShoveVelocity, Vector3.zero, 25f * dt);
             m_Cc.Move(move * dt);
 
             // Interacción
@@ -249,6 +295,14 @@ namespace Senal
 
             if (input && Inp.Down(KeyCode.F)) FlashlightOn.Value = !FlashlightOn.Value;
             if (input && Inp.Down(KeyCode.G) && gs != null) gs.ScreamTestRpc();
+
+            // Troleo: Q empuja, X apaga la linterna ajena, T tira un petardo.
+            if (input && gs != null && gs.IsNight && !IsOperatorRole)
+            {
+                if (Inp.Down(KeyCode.Q)) { var t = TeammateInFront(Cfg.shoveRange); if (t != null) gs.ShoveRpc(t.OwnerClientId); }
+                if (Inp.Down(KeyCode.X)) { var t = TeammateInFront(Cfg.flashlightSnatchRange); if (t != null) gs.SnatchFlashlightRpc(t.OwnerClientId); }
+                if (Inp.Down(KeyCode.T) && Firecrackers.Value > 0) gs.ThrowFirecrackerRpc(m_Head.position, m_Head.forward);
+            }
         }
 
         void SetCranking(bool on)

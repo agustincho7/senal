@@ -162,6 +162,30 @@ namespace Senal
             return (thump * env + scrape) * 0.9f;
         }));
 
+        static AudioClip s_Slam, s_Hiss;
+        /// <summary>Portazo metálico largo (también lo usa el petardo).</summary>
+        public static AudioClip SlamClip => s_Slam != null ? s_Slam : (s_Slam = Slam());
+        static AudioClip Slam()
+        {
+            var rng = new System.Random(5);
+            return Make("portazo", 1.2f, (i, t) =>
+            {
+                float hit = ((float)rng.NextDouble() * 2f - 1f) * Mathf.Exp(-t * 20f);
+                float ring = (Mathf.Sin(t * 180f * Mathf.PI * 2f) * 0.5f + Mathf.Sin(t * 247f * Mathf.PI * 2f) * 0.35f + Mathf.Sin(t * 55f * Mathf.PI * 2f) * 0.6f) * Mathf.Exp(-t * 3.5f);
+                return Mathf.Clamp(hit * 0.9f + ring * 0.8f, -1f, 1f);
+            });
+        }
+
+        /// <summary>Chisporroteo de mecha.</summary>
+        public static AudioClip HissClip => s_Hiss != null ? s_Hiss : (s_Hiss = Make("mecha", 1f, (i, t) =>
+        {
+            float n = Mathf.PerlinNoise(t * 3000f, 0.7f) * 2f - 1f;
+            return n * 0.4f * (0.6f + 0.4f * Mathf.Sin(t * 37f));
+        }));
+
+        /// <summary>Chillido de radios que se pisan.</summary>
+        public static float Screech(int i, float t) => Mathf.Sign(Mathf.Sin(t * (2400f + 600f * Mathf.Sin(t * 23f)) * Mathf.PI * 2f)) * 0.35f;
+
         static AudioClip s_Beep;
         /// <summary>Pitido de la baliza (tres bips agudos).</summary>
         public static AudioClip BeepClip => s_Beep != null ? s_Beep : (s_Beep = Make("baliza", 0.9f, (i, t) =>

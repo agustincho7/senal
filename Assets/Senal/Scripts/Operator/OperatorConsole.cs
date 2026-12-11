@@ -13,6 +13,8 @@ namespace Senal
         public static int LastToggleFrame { get; private set; } = -1;
 
         string m_CodeInput = "";
+        sbyte m_LastFwd, m_LastTurn;
+        float m_DroneSendTimer;
         bool m_TypingCode;
         Texture2D m_Noise;
         Color32[] m_NoisePixels;
@@ -53,7 +55,23 @@ namespace Senal
                 if (Inp.Down(KeyCode.Alpha1)) SecurityCameras.Selected = 0;
                 if (Inp.Down(KeyCode.Alpha2)) SecurityCameras.Selected = 1;
                 if (Inp.Down(KeyCode.Alpha3)) SecurityCameras.Selected = 2;
+                if (Inp.Down(KeyCode.Alpha4)) SecurityCameras.Selected = DroneView.CameraIndex;
                 if (Inp.Down(KeyCode.R)) gs.RadarSweepRpc();
+            }
+
+            // Pilotear el dron: W/S avanza, A/D gira (con la cámara del dron elegida).
+            sbyte fwd = 0, turn = 0;
+            if (gs.DroneFlyingNow && SecurityCameras.Selected == DroneView.CameraIndex && !m_TypingCode)
+            {
+                fwd = (sbyte)((Inp.Held(KeyCode.W) ? 1 : 0) - (Inp.Held(KeyCode.S) ? 1 : 0));
+                turn = (sbyte)((Inp.Held(KeyCode.D) ? 1 : 0) - (Inp.Held(KeyCode.A) ? 1 : 0));
+            }
+            m_DroneSendTimer -= Time.deltaTime;
+            if (fwd != m_LastFwd || turn != m_LastTurn || (m_DroneSendTimer <= 0f && (fwd != 0 || turn != 0)))
+            {
+                gs.DroneInputRpc(fwd, turn);
+                m_LastFwd = fwd; m_LastTurn = turn;
+                m_DroneSendTimer = 0.5f;
             }
 
             m_NoiseTimer -= Time.deltaTime;
@@ -79,7 +97,7 @@ namespace Senal
             float W = Ui.Width;
             Ui.Fill(new Rect(0, 0, W, Ui.VirtualHeight), new Color(0.02f, 0.03f, 0.02f, 0.97f));
             GUI.Label(new Rect(20, 12, 600, 40), "CONSOLA DEL OPERADOR", Ui.Title);
-            GUI.Label(new Rect(W - 420, 20, 400, 30), "E o Esc: levantarte  ·  V: radio  ·  1/2/3: cámaras  ·  R: radar", Ui.Tiny);
+            GUI.Label(new Rect(W - 420, 20, 400, 30), "E/Esc: levantarte · V: radio · B: altavoz · 1-4: cámaras y dron · R: radar", Ui.Tiny);
 
             // ---- Cámara ----
             var feed = new Rect(20, 60, 740, 416);
@@ -102,15 +120,19 @@ namespace Senal
             {
                 var prevBg = GUI.backgroundColor;
                 GUI.backgroundColor = i == sel ? Color.green : Color.gray;
-                if (GUI.Button(new Rect(feed.x + i * 125, feed.yMax + 8, 115, 32), SecurityCameras.Name(i))) SecurityCameras.Selected = i;
+                if (GUI.Button(new Rect(feed.x + i * 105, feed.yMax + 8, 98, 32), SecurityCameras.Name(i))) SecurityCameras.Selected = i;
                 GUI.backgroundColor = prevBg;
             }
+            DrawDroneControls(gs, new Rect(feed.x + 430, feed.yMax + 8, feed.width - 430, 32));
+            if (sel == DroneView.CameraIndex && gs.DroneFlyingNow)
+                Ui.Shadowed(new Rect(feed.x + 10, feed.yMax - 30, 600, 24), "W/S avanzar · A/D girar · el zumbido atrae a la criatura · sin puertas ni sirenas mientras volás", Ui.Tiny);
 
             // ---- Mapa ----
-            var map = new Rect(780, 60, Mathf.Max(300f, W - 800), 470);
+            var map = new Rect(780, 60, Mathf.Max(300f, W - 800), 420);
             MapView.Draw(map, true);
             GUI.Label(new Rect(map.x, map.yMax + 4, map.width, 40), "Click en A/B/C: abrir o cerrar puerta.  Click en S: sirena (atrae a la criatura).  Amarillo: piezas.", Ui.Tiny);
             if (gs.NeedsOperator.Value) DrawFieldSupport(gs, new Rect(map.x, map.yMax + 34, map.width, 160));
+            DrawSpeakerControls(new Rect(map.x, 680, map.width, 30));
 
             // ---- Energía y sistemas ----
             // (balizas y código de la antena: DrawFieldSupport)
@@ -126,7 +148,9 @@ namespace Senal
             for (int i = 0; i < 2; i++)
             {
                 string label = gs.ActiveSiren.Value == i ? "SONANDO" : $"{ZoneLayout.SirenNames[i]} (-{cfg.sirenCost:0})";
+                GUI.enabled = !gs.DroneFlyingNow;
                 if (GUI.Button(new Rect(250 + i * 200, y, 190, 30), label)) gs.SirenRpc(i);
+                GUI.enabled = true;
             }
             float cd = gs.RadarCooldownLeft;
             string radarLabel = cd > 0f ? $"Radar ({cd:0}s)" : $"Barrido de radar (-{cfg.radarSweepCost:0})";
@@ -135,7 +159,9 @@ namespace Senal
             for (int i = 0; i < 3; i++)
             {
                 string label = (gs.IsDoorClosed(i) ? "Abrir " : "Cerrar ") + ZoneLayout.DoorNames[i];
+                GUI.enabled = !gs.DroneFlyingNow;
                 if (GUI.Button(new Rect(20 + i * 250, y, 240, 30), label)) gs.ToggleDoorRpc(i);
+                GUI.enabled = true;
             }
             y += 40;
 
@@ -214,6 +240,37 @@ namespace Senal
                 m_CodeInput = "";
             }
             GUI.Label(new Rect(r.x + 230, y + 4, r.width - 230, 24), $"Si le errás: chillido en la antena y -{cfg.wrongCodePowerCost:0} de energía.", Ui.Tiny);
+        }
+
+        void DrawDroneControls(GameState gs, Rect r)
+        {
+            string info;
+            if (gs.DroneState.Value == GameState.DroneDown)
+                info = $"Dron caído · nuevo en {Mathf.Max(0f, gs.DroneReadyAt.Value - gs.NightTime.Value):0} s";
+            else
+            {
+                bool flying = gs.DroneFlyingNow;
+                if (GUI.Button(new Rect(r.x, r.y, 110, r.height), flying ? "Aterrizar" : "Despegar dron"))
+                {
+                    gs.DroneLaunchRpc(!flying);
+                    if (!flying) SecurityCameras.Selected = DroneView.CameraIndex;
+                }
+                info = $"Batería {gs.DroneBattery.Value * 100f:0}%{(flying ? "" : " (cargando)")}";
+            }
+            GUI.Label(new Rect(r.x + 118, r.y + 6, r.width - 118, 24), info, Ui.Label);
+        }
+
+        void DrawSpeakerControls(Rect r)
+        {
+            int n = ZoneLayout.SpeakerNames.Length;
+            int s = VoiceNet.SelectedSpeaker;
+            GUI.Label(new Rect(r.x, r.y + 4, 70, 24), "Altavoz:", Ui.Label);
+            if (GUI.Button(new Rect(r.x + 72, r.y, 28, r.height), "<")) VoiceNet.SelectedSpeaker = s <= -1 ? n - 1 : s - 1;
+            string name = s < 0 ? "apagado" : ZoneLayout.SpeakerNames[s];
+            string state = VoiceNet.SendingSpeaker ? "<color=#ff4040>● hablando</color>" : s >= 0 ? "(mantené B)" : "";
+            GUI.Label(new Rect(r.x + 106, r.y + 4, 260, 24), $"{name} {state}", Ui.Label);
+            if (GUI.Button(new Rect(r.x + 370, r.y, 28, r.height), ">")) VoiceNet.SelectedSpeaker = s + 1 >= n ? -1 : s + 1;
+            GUI.Label(new Rect(r.x + 404, r.y + 6, r.width - 404, 24), "Se oye en la zona y atrae a la criatura.", Ui.Tiny);
         }
     }
 }

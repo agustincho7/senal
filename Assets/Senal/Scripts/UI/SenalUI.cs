@@ -213,7 +213,7 @@ namespace Senal
             VoiceNet.MicMuted = GUILayout.Toggle(VoiceNet.MicMuted, " Micrófono abierto silenciado (M)");
 
             GUILayout.Space(8);
-            GUILayout.Label("<b>Controles</b>  WASD moverse · Shift correr (hace ruido) · E usar · F linterna · V radio · M silenciar micrófono · G grito de prueba · Tab/Esc menú · F3 depuración (host)", Ui.Tiny);
+            GUILayout.Label("<b>Controles</b>  WASD moverse · Shift correr (hace ruido) · E usar · F linterna · V radio · M silenciar micrófono · G grito de prueba · Q empujar · X apagar linterna ajena · T petardo · Tab/Esc menú · F3 depuración (host)", Ui.Tiny);
             GUILayout.FlexibleSpace();
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Volver al juego", GUILayout.Height(34))) MenuOpen = false;
@@ -266,7 +266,7 @@ namespace Senal
             if (phase == Phase.Night)
             {
                 if (!local.Alive.Value)
-                    Ui.Shadowed(new Rect(W / 2 - 400, H - 140, 800, 30), "Te atraparon. Mirás como fantasma (WASD, espacio, ctrl). Los vivos no te escuchan.", Ui.Prompt);
+                    Ui.Shadowed(new Rect(W / 2 - 400, H - 140, 800, 30), "Sos un fantasma: WASD, espacio, ctrl para volar. E: hacer parpadear luces · G: golpe (la criatura lo oye) · V: susurrar por radio", Ui.Prompt);
                 else if (GameState.LocalCode >= 0)
                 {
                     float left = Mathf.Max(0f, gs.PendingUntil.Value - gs.NightTime.Value);
@@ -275,6 +275,8 @@ namespace Senal
                 }
                 else if (local.CarriedPiece.Value >= 0)
                     Ui.Shadowed(new Rect(W / 2 - 300, H - 140, 600, 30), "Llevás una pieza: buscá la antena.", Ui.Prompt);
+                if (local.Alive.Value && !local.IsOperatorRole)
+                    Ui.Shadowed(new Rect(W - 420, H - 44, 410, 24), $"Q empujar · X apagar linterna ajena · T petardo ({local.Firecrackers.Value})", Ui.Tiny);
                 if (local.IsOperatorRole)
                     Ui.Shadowed(new Rect(16, 34, 700, 30), $"Energía {gs.Power.Value:0}%  ·  Antena {gs.Delivered.Value}/{gs.PiecesTotal.Value}  ·  E en la consola para ver cámaras y mapa", Ui.Label);
             }

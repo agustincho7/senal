@@ -60,10 +60,37 @@ namespace Senal
             radio.AddComponent<AudioLowPassFilter>().cutoffFrequency = 3200f;
             radio.AddComponent<AudioDistortionFilter>().distortionLevel = 0.55f;
 
+            // Altavoz de la zona: no cuelga del jugador, se mueve adonde hable el Operador.
+            var spk = new GameObject("VozAltavoz");
+            m_SpeakerObj = spk.transform;
+            var ss = spk.AddComponent<AudioSource>();
+            ss.spatialBlend = 1f;
+            ss.rolloffMode = AudioRolloffMode.Linear;
+            ss.minDistance = 3f;
+            ss.maxDistance = 30f;
+            Speaker = spk.AddComponent<VoiceStream>();
+            spk.AddComponent<AudioHighPassFilter>().cutoffFrequency = 500f;
+            spk.AddComponent<AudioLowPassFilter>().cutoffFrequency = 2800f;
+            spk.AddComponent<AudioDistortionFilter>().distortionLevel = 0.7f;
+
             // El clic va en otro objeto para que no pase por VoiceStream (que lo multiplicaría por la voz).
             var click = new GameObject("ClicRadio");
             click.transform.SetParent(transform, false);
             m_Click = Procedural.Source(click, ClickClip, false, 0f, 10f, 0.6f);
+        }
+
+        public VoiceStream Speaker { get; private set; }
+        Transform m_SpeakerObj;
+
+        public void ReceiveSpeaker(Vector3 pos, float[] pcm)
+        {
+            m_SpeakerObj.position = pos;
+            Speaker.Push(pcm, pcm.Length);
+        }
+
+        void OnDestroy()
+        {
+            if (m_SpeakerObj != null) Destroy(m_SpeakerObj.gameObject);
         }
 
         public void Receive(bool proximity, bool radio, float[] pcm)
@@ -94,6 +121,7 @@ namespace Senal
             }
             float g = SenalAudio.VoiceGain;
             Proximity.Gain = g;
+            if (Speaker != null) Speaker.Gain = g * 1.3f;
             Radio.Gain = g;
             m_LastInterference = Interference();
             Radio.StaticLevel = m_LastInterference;

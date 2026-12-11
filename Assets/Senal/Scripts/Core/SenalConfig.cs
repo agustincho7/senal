@@ -112,6 +112,52 @@ namespace Senal
         [Header("Objetivo")]
         [Range(1, 6)] public int pieceCount = 4;
 
+        [Header("Troleo entre los de campo (lo usa el host)")]
+        public float shoveRange = 2.2f;
+        public float shoveForce = 9f;
+        public float shoveCooldown = 6f;
+        public float shoveNoise = 0.3f;
+        public int firecrackersPerPlayer = 2;
+        public float throwDistance = 14f;
+        public float firecrackerFuse = 1.6f;
+        [Tooltip("El petardo hace mucho ruido: la criatura va para allá.")]
+        public float firecrackerNoise = 2.5f;
+        public float flashlightSnatchRange = 2.5f;
+        public float flashlightSnatchCooldown = 10f;
+        [Tooltip("Si dos hablan por radio a la vez, se tapan con un chillido que también suena en las radios.")]
+        public float radioJamNoise = 0.5f;
+
+        [Header("Operador: altavoces y portazo (lo usa el host)")]
+        [Tooltip("Hablar por un altavoz de la zona hace ruido allá (multiplica el volumen de la voz).")]
+        public float speakerNoiseFactor = 1.2f;
+        public float doorSlamExtraNoise = 0.5f;
+
+        [Header("Fantasmas (lo usa el host)")]
+        public float ghostCooldown = 8f;
+        [Tooltip("Radio en la que el fantasma hace parpadear linternas y reflectores.")]
+        public float ghostFlickerRange = 10f;
+        public float ghostFlickerSeconds = 4f;
+        [Tooltip("Golpe del fantasma (G): la criatura lo oye.")]
+        public float ghostKnockNoise = 0.45f;
+
+        [Header("Dron del Operador (lo usa el host)")]
+        [Tooltip("Si es falso, el mapa muestra a los jugadores como antes.")]
+        public bool mapHidesPlayers = true;
+        [Tooltip("El mapa muestra a un jugador si está a esta distancia del dron o de una cámara que funcione.")]
+        public float droneRevealRange = 14f;
+        public float cameraRevealRange = 12f;
+        public float droneSpeed = 4f;
+        public float droneTurnSpeed = 100f;
+        public float droneHeight = 2.6f;
+        [Tooltip("Batería en segundos de vuelo.")]
+        public float droneBatterySeconds = 70f;
+        public float droneRechargePerSecond = 3f;
+        [Tooltip("El zumbido del dron: la criatura lo oye.")]
+        public float droneNoise = 0.25f;
+        public float droneCatchDistance = 2.5f;
+        [Tooltip("Segundos para tener otro dron si se cae o lo agarra la criatura.")]
+        public float droneRebuildSeconds = 45f;
+
         [Header("Dependencia del Operador (lo usa el host)")]
         [Tooltip("Si hay Operador, los de campo no pueden ganar sin él. Sin Operador (prueba en solitario) todo queda abierto.")]
         public bool fieldNeedsOperator = true;

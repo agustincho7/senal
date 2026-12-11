@@ -22,6 +22,15 @@ namespace Senal
         const string DownMessage = "senal_voz_baja";
         public const int FrameSamples = 640; // 40 ms a 16 kHz
         const byte FlagRadio = 1;
+        const byte FlagSpeaker = 2;   // el Operador habla por un altavoz (índice en los bits 4 a 6)
+        const byte FlagJam = 4;       // dos radios a la vez: chillido
+        const byte FlagGhost = 8;     // susurro de un fantasma por la radio
+
+        /// <summary>Altavoz elegido en la consola (-1 ninguno). Se habla manteniendo B.</summary>
+        public static int SelectedSpeaker = -1;
+        public static bool SendingSpeaker { get; private set; }
+        static readonly Dictionary<ulong, float> s_LastRadio = new Dictionary<ulong, float>();
+        static float s_JamNoiseTimer;
 
         static NetworkManager s_Nm;
         static MicCapture s_Mic;
@@ -83,7 +92,7 @@ namespace Senal
         {
             var gs = GameState.Instance;
             if (gs == null || !gs.IsNight) return true;
-            if (!p.Alive.Value) return false;
+            if (!p.Alive.Value) return !p.IsOperatorRole; // los fantasmas susurran
             if (p.IsOperatorRole) return gs.OperatorRadioOnline;
             return true;
         }
@@ -101,6 +110,7 @@ namespace Senal
 
             SendingProximity = false;
             SendingRadio = false;
+            SendingSpeaker = false;
             while (s_Captured.Count >= FrameSamples)
             {
                 s_Captured.CopyTo(0, s_Frame, 0, FrameSamples);
@@ -115,16 +125,19 @@ namespace Senal
             float rms = Rms(s_Frame, FrameSamples);
             MicLevel = Mathf.Lerp(MicLevel, rms, 0.5f);
 
-            bool radio = ptt && CanUseRadio(local);
+            bool speakerTalk = !PushToTalkBlocked && local.IsOperatorRole && SelectedSpeaker >= 0 && Inp.Held(KeyCode.B) && CanUseRadio(local);
+            bool radio = ptt && !speakerTalk && CanUseRadio(local);
             if (rms > SenalConfig.Get.voiceActivationThreshold) s_Hangover = 0.35f;
             else s_Hangover -= FrameSamples / (float)MicCapture.Rate;
             bool proximity = !MicMuted && s_Hangover > 0f;
-            if (!radio && !proximity) return;
+            if (!radio && !proximity && !speakerTalk) return;
 
             SendingRadio |= radio;
             SendingProximity |= proximity;
+            SendingSpeaker |= speakerTalk;
             int bytes = ImaAdpcm.Encode(s_Frame, FrameSamples, ref s_EncState, s_Encoded);
             byte flags = radio ? FlagRadio : (byte)0;
+            if (speakerTalk) flags = (byte)(FlagSpeaker | (SelectedSpeaker << 4));
             s_Seq++;
 
             if (s_Nm.IsServer)
@@ -171,8 +184,24 @@ namespace Senal
             var pcm = new float[samples];
             ImaAdpcm.Decode(data, samples, pcm);
 
+            // Sólo el host decide estos bits.
+            flags = (byte)(flags & ~(FlagJam | FlagGhost));
             bool radio = (flags & FlagRadio) != 0 && CanUseRadio(speaker);
             if (!radio) flags = (byte)(flags & ~FlagRadio);
+            bool night = GameState.Instance != null && GameState.Instance.IsNight;
+            bool ghost = radio && night && !speaker.Alive.Value;
+            if (ghost) flags |= FlagGhost;
+            int spk = (flags & FlagSpeaker) != 0 ? (flags >> 4) & 7 : -1;
+            if (spk >= 0 && (!speaker.IsOperatorRole || !CanUseRadio(speaker) || spk >= ZoneLayout.Speakers.Length)) { spk = -1; flags = (byte)(flags & 0x0F & ~FlagSpeaker); }
+
+            // Dos radios a la vez se pisan.
+            if (radio && !ghost)
+            {
+                float now = Time.time;
+                foreach (var kv in s_LastRadio)
+                    if (kv.Key != sender && now - kv.Value < 0.15f) { flags |= FlagJam; break; }
+                s_LastRadio[sender] = now;
+            }
 
             // La criatura escucha el volumen real.
             var gs = GameState.Instance;
@@ -182,7 +211,15 @@ namespace Senal
                 float loud = Mathf.Clamp01(Rms(pcm, samples) * cfg.micLoudnessGain);
                 if (speaker.Alive.Value && !speaker.IsOperatorRole)
                     NoiseSystem.Emit(speaker.transform.position, loud, NoiseKind.Voice, sender);
-                if (radio)
+                if (spk >= 0)
+                    NoiseSystem.Emit(ZoneLayout.CellCenter(ZoneLayout.Speakers[spk]), loud * cfg.speakerNoiseFactor, NoiseKind.RadioSpeaker);
+                if ((flags & FlagJam) != 0 && Time.time > s_JamNoiseTimer)
+                {
+                    s_JamNoiseTimer = Time.time + 0.5f;
+                    foreach (var p in SenalPlayer.All)
+                        if (p.Alive.Value && !p.IsOperatorRole) NoiseSystem.Emit(p.transform.position, cfg.radioJamNoise, NoiseKind.RadioSpeaker, p.OwnerClientId);
+                }
+                if (radio && !ghost)
                 {
                     foreach (var p in SenalPlayer.All)
                     {
@@ -194,7 +231,7 @@ namespace Senal
 
             SenalEvents.RaiseServerVoice(sender, radio, pcm);
             Forward(sender, flags, data, bytes, samples, null);
-            if (sender != s_Nm.LocalClientId) ClientPlay(sender, radio, pcm);
+            if (sender != s_Nm.LocalClientId) ClientPlay(sender, flags, pcm);
         }
 
         static readonly List<ulong> s_Targets = new List<ulong>();
@@ -246,7 +283,7 @@ namespace Senal
                 if (hostListens)
                 {
                     var copy = (float[])frame.Clone();
-                    ClientPlay(asSpeaker, radio, copy);
+                    ClientPlay(asSpeaker, radio ? FlagRadio : (byte)0, copy);
                 }
             }
         }
@@ -263,11 +300,13 @@ namespace Senal
             r.ReadBytesSafe(ref data, bytes);
             var pcm = new float[samples];
             ImaAdpcm.Decode(data, samples, pcm);
-            ClientPlay(speaker, (flags & FlagRadio) != 0, pcm);
+            ClientPlay(speaker, flags, pcm);
         }
 
-        static void ClientPlay(ulong speakerId, bool radio, float[] pcm)
+        static void ClientPlay(ulong speakerId, byte flags, float[] pcm)
         {
+            bool radio = (flags & FlagRadio) != 0;
+            bool ghostWhisper = (flags & FlagGhost) != 0;
             var local = SenalPlayer.Local;
             var speaker = SenalPlayer.Find(speakerId);
             if (local == null || speaker == null || speaker == local) return;
@@ -276,11 +315,34 @@ namespace Senal
             bool speakerDead = night && !speaker.Alive.Value;
             bool localDead = night && !local.Alive.Value;
 
-            // Los muertos no se escuchan entre los vivos. (Gancho "ecos": cambiar esta regla.)
-            if (speakerDead && !localDead) return;
+            var pb = VoicePlayback.GetOrCreate(speaker);
+
+            // Altavoz del Operador: la voz sale en ese lugar de la zona.
+            if ((flags & FlagSpeaker) != 0)
+            {
+                int spk = (flags >> 4) & 7;
+                if (spk < ZoneLayout.Speakers.Length) pb.ReceiveSpeaker(ZoneLayout.CellCenter(ZoneLayout.Speakers[spk]) + Vector3.up * 3f, pcm);
+                return;
+            }
+
+            // Los muertos no se escuchan entre los vivos, salvo susurros por radio llenos de estática.
+            if (speakerDead && !localDead)
+            {
+                if (!ghostWhisper) return;
+                var rng = new System.Random(pcm.Length ^ (int)Time.frameCount);
+                for (int i = 0; i < pcm.Length; i++) pcm[i] = pcm[i] * 0.45f + ((float)rng.NextDouble() * 2f - 1f) * 0.12f;
+                pb.Receive(false, true, pcm);
+                return;
+            }
+
+            if ((flags & FlagJam) != 0)
+            {
+                // Se pisaron: chillido encima de la voz.
+                float t0 = Time.time;
+                for (int i = 0; i < pcm.Length; i++) pcm[i] = pcm[i] * 0.3f + Procedural.Screech(i, t0 + i / 16000f);
+            }
 
             SenalEvents.RaiseClientVoice(speakerId, radio, pcm);
-            var pb = VoicePlayback.GetOrCreate(speaker);
             pb.Receive(true, radio, pcm);
         }
     }

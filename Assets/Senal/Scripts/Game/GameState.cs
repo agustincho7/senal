@@ -66,6 +66,26 @@ namespace Senal
         public NetworkVariable<ulong> PendingCarrier = new NetworkVariable<ulong>(ulong.MaxValue);
         public NetworkVariable<float> PendingUntil = new NetworkVariable<float>(0f);
 
+        // ---- Dron ----
+        public const byte DroneDocked = 0, DroneFlying = 1, DroneDown = 2;
+        public NetworkVariable<byte> DroneState = new NetworkVariable<byte>(DroneDocked);
+        public NetworkVariable<Vector3> DronePos = new NetworkVariable<Vector3>(Vector3.zero);
+        public NetworkVariable<float> DroneYaw = new NetworkVariable<float>(0f);
+        public NetworkVariable<float> DroneBattery = new NetworkVariable<float>(1f);
+        public NetworkVariable<float> DroneReadyAt = new NetworkVariable<float>(0f);
+        public bool DroneFlyingNow => DroneState.Value == DroneFlying;
+        sbyte m_DroneFwd, m_DroneTurn;
+        float m_DroneNoiseTimer;
+
+        // ---- troleo y fantasmas (host) ----
+        readonly Dictionary<ulong, float> m_ShoveReady = new Dictionary<ulong, float>();
+        readonly Dictionary<ulong, float> m_SnatchReady = new Dictionary<ulong, float>();
+        readonly Dictionary<ulong, float> m_GhostReady = new Dictionary<ulong, float>();
+
+        /// <summary>Último susto de un fantasma (para linternas y reflectores que parpadean). Local en cada compu.</summary>
+        public static Vector3 GhostFlickerPos;
+        public static float GhostFlickerUntil = -1f;
+
         /// <summary>Radar del Operador: ruidos (0) y barridos que ubican a la criatura (1). Sólo en la compu del Operador.</summary>
         public static readonly List<(Vector3 pos, byte kind, float time)> RadarPings = new List<(Vector3, byte, float)>();
         float m_RadarCooldownUntil, m_RadarNoiseThrottle;
@@ -197,6 +217,7 @@ namespace Senal
         public void ToggleDoorRpc(int door, RpcParams p = default)
         {
             if (!SenderIsOperator(p) || door < 0 || door > 2) return;
+            if (DroneFlyingNow) { Announce("Mientras pilotás el dron no podés usar las puertas.", true); return; }
             if (!FuseOk(FuseFlags.Doors)) { Announce("Las puertas no responden: fusible quemado.", true); return; }
             if (Power.Value < Cfg.doorCost) { Announce("No hay energía para mover la puerta.", true); return; }
             if (Time.time < m_DoorCooldown[door]) return;
@@ -204,14 +225,17 @@ namespace Senal
             Power.Value -= Cfg.doorCost;
             DoorsClosed.Value ^= 1 << door;
             var pos = ZoneLayout.CellCenter(ZoneLayout.Doors[door]);
-            NoiseSystem.Emit(pos, Cfg.doorSlamNoise, NoiseKind.Door);
-            PlayBangRpc(pos + Vector3.up, 0.8f);
+            bool closing = IsDoorClosed(door);
+            NoiseSystem.Emit(pos, Cfg.doorSlamNoise + (closing ? Cfg.doorSlamExtraNoise : 0f), NoiseKind.Door);
+            if (closing) PlaySlamRpc(pos + Vector3.up);
+            else PlayBangRpc(pos + Vector3.up, 0.8f);
         }
 
         [Rpc(SendTo.Server)]
         public void SirenRpc(int siren, RpcParams p = default)
         {
             if (!SenderIsOperator(p) || siren < 0 || siren > 1) return;
+            if (DroneFlyingNow) { Announce("Mientras pilotás el dron no podés usar las sirenas.", true); return; }
             if (!FuseOk(FuseFlags.Sirens)) { Announce("Las sirenas no responden: fusible quemado.", true); return; }
             if (ActiveSiren.Value >= 0) return;
             if (Power.Value < Cfg.sirenCost) { Announce("No hay energía para la sirena.", true); return; }
@@ -312,6 +336,203 @@ namespace Senal
         }
 
         public float RadarCooldownLeft => Mathf.Max(0f, m_RadarCooldownUntil - Time.time);
+
+        // ================= Dron =================
+        [Rpc(SendTo.Server)]
+        public void DroneLaunchRpc(bool launch, RpcParams p = default)
+        {
+            if (!SenderIsOperator(p)) return;
+            if (!launch)
+            {
+                if (DroneFlyingNow) DroneState.Value = DroneDocked;
+                return;
+            }
+            if (DroneState.Value == DroneFlying) return;
+            if (NightTime.Value < DroneReadyAt.Value) { Announce("El dron todavía no está listo.", true); return; }
+            if (DroneBattery.Value < 0.2f) { Announce("El dron tiene poca batería: esperá que cargue.", true); return; }
+            var s = ZoneLayout.CellCenter(ZoneLayout.Find('S'));
+            DronePos.Value = s + Vector3.up * Cfg.droneHeight;
+            // Sale mirando hacia el lado más despejado.
+            var sc = ZoneLayout.Find('S');
+            int best = 0, bestLen = -1;
+            var dirs = new[] { new Vector2Int(0, 1), new Vector2Int(1, 0), new Vector2Int(0, -1), new Vector2Int(-1, 0) };
+            for (int d = 0; d < 4; d++)
+            {
+                int len = 0;
+                while (len < 30 && ZoneLayout.Walkable(sc.x + dirs[d].x * (len + 1), sc.y + dirs[d].y * (len + 1), DoorsClosed.Value)) len++;
+                if (len > bestLen) { bestLen = len; best = d; }
+            }
+            var w = ZoneLayout.CellCenter(sc + dirs[best]) - ZoneLayout.CellCenter(sc);
+            DroneYaw.Value = Mathf.Atan2(w.x, w.z) * Mathf.Rad2Deg;
+            m_DroneFwd = 0; m_DroneTurn = 0;
+            DroneState.Value = DroneFlying;
+        }
+
+        [Rpc(SendTo.Server)]
+        public void DroneInputRpc(sbyte forward, sbyte turn, RpcParams p = default)
+        {
+            if (!SenderIsOperator(p)) return;
+            m_DroneFwd = (sbyte)Mathf.Clamp(forward, -1, 1);
+            m_DroneTurn = (sbyte)Mathf.Clamp(turn, -1, 1);
+        }
+
+        void DroneDestroyed(string why)
+        {
+            DroneState.Value = DroneDown;
+            DroneReadyAt.Value = NightTime.Value + Cfg.droneRebuildSeconds;
+            PlayBangRpc(DronePos.Value, 1f);
+            Announce(why, true);
+        }
+
+        void UpdateDrone(SenalConfig cfg, float dt)
+        {
+            if (DroneState.Value == DroneDown && NightTime.Value >= DroneReadyAt.Value)
+            {
+                DroneState.Value = DroneDocked;
+                DroneBattery.Value = 0.5f;
+                Announce("Hay un dron nuevo listo en la consola.", true);
+            }
+            if (DroneState.Value == DroneDocked)
+            {
+                if (DroneBattery.Value < 1f) DroneBattery.Value = Mathf.Min(1f, DroneBattery.Value + cfg.droneRechargePerSecond / cfg.droneBatterySeconds * dt);
+                return;
+            }
+            if (DroneState.Value != DroneFlying) return;
+
+            DroneBattery.Value = Mathf.Max(0f, DroneBattery.Value - dt / cfg.droneBatterySeconds);
+            if (DroneBattery.Value <= 0f) { DroneDestroyed("El dron se quedó sin batería y se cayó."); return; }
+
+            float yaw = DroneYaw.Value + m_DroneTurn * cfg.droneTurnSpeed * dt;
+            DroneYaw.Value = yaw;
+            if (m_DroneFwd != 0)
+            {
+                var dir = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward * m_DroneFwd;
+                var next = DronePos.Value + dir * cfg.droneSpeed * dt;
+                // Choca con paredes, puertas cerradas y contenedores (mira un poco adelante).
+                var probe = ZoneLayout.WorldToCell(next + dir * 0.5f);
+                if (ZoneLayout.InZone(next) && ZoneLayout.Walkable(probe.x, probe.y, DoorsClosed.Value)) DronePos.Value = next;
+            }
+
+            m_DroneNoiseTimer -= dt;
+            if (m_DroneNoiseTimer <= 0f)
+            {
+                m_DroneNoiseTimer = 0.5f;
+                NoiseSystem.Emit(DronePos.Value, cfg.droneNoise, NoiseKind.Bang);
+            }
+            var c = CreatureAI.Instance;
+            if (c != null)
+            {
+                var a = c.transform.position; a.y = 0f;
+                var b = DronePos.Value; b.y = 0f;
+                if (Vector3.Distance(a, b) < cfg.droneCatchDistance) DroneDestroyed("¡La criatura bajó el dron!");
+            }
+        }
+
+        // ================= troleo de los de campo =================
+        static bool Ready(Dictionary<ulong, float> map, ulong id, float cooldown)
+        {
+            if (map.TryGetValue(id, out var t) && Time.time < t) return false;
+            map[id] = Time.time + cooldown;
+            return true;
+        }
+
+        SenalPlayer FieldPlayer(RpcParams p)
+        {
+            var pl = SenalPlayer.Find(p.Receive.SenderClientId);
+            return pl != null && IsNight && pl.Alive.Value && !pl.IsOperatorRole ? pl : null;
+        }
+
+        [Rpc(SendTo.Server)]
+        public void ShoveRpc(ulong target, RpcParams p = default)
+        {
+            var me = FieldPlayer(p);
+            var other = SenalPlayer.Find(target);
+            if (me == null || other == null || other == me || !other.Alive.Value || other.IsOperatorRole) return;
+            if (Vector3.Distance(me.transform.position, other.transform.position) > Cfg.shoveRange + 1f) return;
+            if (!Ready(m_ShoveReady, me.OwnerClientId, Cfg.shoveCooldown)) return;
+            var dir = other.transform.position - me.transform.position; dir.y = 0f;
+            other.ShoveOwnerRpc(dir.normalized * Cfg.shoveForce);
+            NoiseSystem.Emit(other.transform.position, Cfg.shoveNoise, NoiseKind.Bang, other.OwnerClientId);
+            PlayBangRpc(other.transform.position + Vector3.up, 0.35f);
+        }
+
+        [Rpc(SendTo.Server)]
+        public void SnatchFlashlightRpc(ulong target, RpcParams p = default)
+        {
+            var me = FieldPlayer(p);
+            var other = SenalPlayer.Find(target);
+            if (me == null || other == null || other == me || !other.Alive.Value) return;
+            if (Vector3.Distance(me.transform.position, other.transform.position) > Cfg.flashlightSnatchRange + 1f) return;
+            if (!Ready(m_SnatchReady, me.OwnerClientId, Cfg.flashlightSnatchCooldown)) return;
+            other.FlashlightOffOwnerRpc();
+        }
+
+        [Rpc(SendTo.Server)]
+        public void ThrowFirecrackerRpc(Vector3 origin, Vector3 dir, RpcParams p = default)
+        {
+            var me = FieldPlayer(p);
+            if (me == null || me.Firecrackers.Value <= 0) return;
+            if (Vector3.Distance(origin, me.transform.position) > 3f) origin = me.transform.position + Vector3.up * 1.6f;
+            dir = dir.sqrMagnitude > 0.01f ? dir.normalized : me.transform.forward;
+            me.Firecrackers.Value--;
+            float dist = Cfg.throwDistance;
+            var land = origin + dir * dist;
+            if (Physics.Raycast(origin, dir, out var hit, dist, ~0, QueryTriggerInteraction.Ignore)) land = hit.point - dir * 0.4f;
+            land.y = 0.05f;
+            FirecrackerRpc(land, Cfg.firecrackerFuse);
+            StartCoroutine(FirecrackerBoom(land, Cfg.firecrackerFuse));
+        }
+
+        System.Collections.IEnumerator FirecrackerBoom(Vector3 at, float fuse)
+        {
+            yield return new WaitForSeconds(fuse);
+            if (IsNight) NoiseSystem.Emit(at, Cfg.firecrackerNoise, NoiseKind.Bang);
+        }
+
+        // ================= fantasmas =================
+        SenalPlayer Ghost(RpcParams p)
+        {
+            var pl = SenalPlayer.Find(p.Receive.SenderClientId);
+            return pl != null && IsNight && !pl.Alive.Value && !pl.IsOperatorRole && Ready(m_GhostReady, pl.OwnerClientId, Cfg.ghostCooldown) ? pl : null;
+        }
+
+        /// <summary>E de fantasma: las linternas y reflectores cerca parpadean.</summary>
+        [Rpc(SendTo.Server)]
+        public void GhostFlickerRpc(RpcParams p = default)
+        {
+            var g = Ghost(p);
+            if (g != null) GhostFlickerClientRpc(g.transform.position, Cfg.ghostFlickerSeconds);
+        }
+
+        /// <summary>G de fantasma: un golpe que la criatura oye.</summary>
+        [Rpc(SendTo.Server)]
+        public void GhostKnockRpc(RpcParams p = default)
+        {
+            var g = Ghost(p);
+            if (g == null) return;
+            var at = g.transform.position; at.y = Mathf.Clamp(at.y, 0.5f, 3f);
+            NoiseSystem.Emit(at, Cfg.ghostKnockNoise, NoiseKind.Bang);
+            PlayBangRpc(at, 0.9f);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        void GhostFlickerClientRpc(Vector3 pos, float seconds)
+        {
+            GhostFlickerPos = pos;
+            GhostFlickerUntil = Time.time + seconds;
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        void FirecrackerRpc(Vector3 at, float fuse)
+        {
+            WorldBuilder.SpawnFirecracker(at, fuse);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        void PlaySlamRpc(Vector3 pos)
+        {
+            WorldBuilder.PlayOneShot3D(Procedural.SlamClip, pos, 1f);
+        }
 
         [Rpc(SendTo.Server)]
         public void ResetFuseRpc(int fuse, RpcParams p = default)
@@ -460,11 +681,17 @@ namespace Senal
                 pool.RemoveAt(k);
             }
 
+            DroneState.Value = DroneDocked;
+            DroneBattery.Value = 1f;
+            DroneReadyAt.Value = 0f;
+            m_ShoveReady.Clear(); m_SnatchReady.Clear(); m_GhostReady.Clear();
+
             int e = 0;
             foreach (var pl in SenalPlayer.All)
             {
                 pl.Alive.Value = true;
                 pl.CarriedPiece.Value = -1;
+                pl.Firecrackers.Value = cfg.firecrackersPerPlayer;
                 if (pl.IsOperatorRole) pl.TeleportOwnerRpc(OperatorSpot, 0f);
                 else pl.TeleportOwnerRpc(ExplorerSpot(e++), 0f);
             }
@@ -488,6 +715,7 @@ namespace Senal
         void EndNight(bool won)
         {
             ClearPending();
+            DroneState.Value = DroneDocked;
             CurrentPhase.Value = won ? Phase.Won : Phase.Lost;
             LightsOn.Value = false;
             ActiveSiren.Value = -1;
@@ -640,6 +868,8 @@ namespace Senal
                     Pieces[pl.CarriedPiece.Value] = ps;
                 }
             }
+
+            UpdateDrone(cfg, dt);
 
             // Antena esperando código: se cancela si el que espera se aleja, muere o se acaba el tiempo.
             if (HasPending)

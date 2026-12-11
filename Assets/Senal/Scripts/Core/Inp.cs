@@ -27,6 +27,10 @@ namespace Senal
                 case KeyCode.V: return Key.V;
                 case KeyCode.Q: return Key.Q;
                 case KeyCode.R: return Key.R;
+                case KeyCode.T: return Key.T;
+                case KeyCode.X: return Key.X;
+                case KeyCode.B: return Key.B;
+                case KeyCode.Alpha4: return Key.Digit4;
                 case KeyCode.Space: return Key.Space;
                 case KeyCode.LeftShift: return Key.LeftShift;
                 case KeyCode.LeftControl: return Key.LeftCtrl;
