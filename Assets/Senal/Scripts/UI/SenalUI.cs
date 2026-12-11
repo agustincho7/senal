@@ -1,0 +1,318 @@
+using Steamworks;
+using UnityEngine;
+
+namespace Senal
+{
+    /// <summary>
+    /// Toda la interfaz con IMGUI (sin assets): menú principal, menú de pausa / lobby,
+    /// HUD de la noche, carteles de fin y depuración (F3 en el host).
+    /// </summary>
+    public class SenalUI : MonoBehaviour
+    {
+        public static bool MenuOpen { get; private set; }
+
+        string m_Ip = "127.0.0.1";
+        string m_LobbyId = "";
+        bool m_Debug;
+        float m_FriendsRefresh;
+        System.Collections.Generic.List<(string name, CSteamID lobby)> m_Friends = new System.Collections.Generic.List<(string, CSteamID)>();
+
+        void Update()
+        {
+            var net = SenalNet.Instance;
+            bool connected = net != null && net.IsConnected && SenalPlayer.Local != null;
+
+            if (connected && !OperatorConsole.IsOpen && Time.frameCount != OperatorConsole.LastToggleFrame &&
+                (Inp.Down(KeyCode.Escape) || Inp.Down(KeyCode.Tab)))
+                MenuOpen = !MenuOpen;
+            if (!connected) MenuOpen = false;
+            if (Inp.Down(KeyCode.F3)) m_Debug = !m_Debug;
+
+            bool wantCursor = !connected || MenuOpen || OperatorConsole.IsOpen;
+            SenalPlayer.UiBlocksInput = wantCursor;
+            VoiceNet.PushToTalkBlocked = !connected || MenuOpen;
+            Cursor.lockState = wantCursor ? CursorLockMode.None : CursorLockMode.Locked;
+            Cursor.visible = wantCursor;
+
+            if (!connected && Time.time > m_FriendsRefresh && SteamLobby.Instance != null && SteamLobby.Instance.Initialized)
+            {
+                m_FriendsRefresh = Time.time + 2f;
+                m_Friends = SteamLobby.Instance.FriendsInLobbies();
+            }
+        }
+
+        void OnGUI()
+        {
+            Ui.Begin();
+            var net = SenalNet.Instance;
+            if (net == null) return;
+            bool connected = net.IsConnected && SenalPlayer.Local != null;
+            if (!connected)
+            {
+                if (net.IsConnected) GUI.Label(new Rect(0, 300, Ui.Width, 40), "Conectando...", Ui.Center);
+                else DrawMainMenu(net);
+                return;
+            }
+            if (OperatorConsole.IsOpen) return;
+
+            DrawHud();
+            if (MenuOpen) DrawPauseMenu(net);
+            if (m_Debug && net.IsHost) DrawDebug();
+        }
+
+        // ================= menú principal =================
+        void DrawMainMenu(SenalNet net)
+        {
+            float W = Ui.Width;
+            Ui.Fill(new Rect(0, 0, W, Ui.VirtualHeight), new Color(0f, 0f, 0f, 0.85f));
+            GUILayout.BeginArea(new Rect(W / 2 - 330, 40, 660, 660));
+            GUILayout.Label("SEÑAL", Ui.Big);
+            GUILayout.Label("Prototipo gris · coop de horror y comedia", Ui.Center);
+            GUILayout.Space(16);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Tu nombre:", Ui.Label, GUILayout.Width(110));
+            var name = GUILayout.TextField(SenalNet.LocalPlayerName, 24);
+            if (name != SenalNet.LocalPlayerName) { SenalNet.LocalPlayerName = name; PlayerPrefs.SetString("senal_nombre", name); }
+            GUILayout.EndHorizontal();
+            GUILayout.Space(12);
+
+            GUILayout.Label("<b>Local (sin Steam)</b> · misma PC o red local", Ui.Label);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Crear partida local", GUILayout.Height(34))) net.StartLocalHost();
+            GUILayout.Label("IP:", Ui.Label, GUILayout.Width(30));
+            m_Ip = GUILayout.TextField(m_Ip, GUILayout.Width(150), GUILayout.Height(30));
+            if (GUILayout.Button("Unirse", GUILayout.Height(34), GUILayout.Width(110))) net.StartLocalClient(m_Ip);
+            GUILayout.EndHorizontal();
+            GUILayout.Space(14);
+
+            GUILayout.Label("<b>Steam</b> (App ID 480 de prueba)", Ui.Label);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Crear lobby de Steam", GUILayout.Height(34))) net.StartSteamHost();
+            if (GUILayout.Button("Buscar amigos jugando", GUILayout.Height(34)))
+            {
+                if (SteamLobby.Instance.Init()) { m_Friends = SteamLobby.Instance.FriendsInLobbies(); m_FriendsRefresh = Time.time + 2f; }
+            }
+            GUILayout.EndHorizontal();
+            foreach (var f in m_Friends)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("· " + f.name, Ui.Label);
+                if (GUILayout.Button("Unirse", GUILayout.Width(110))) SteamLobby.Instance.Join(f.lobby);
+                GUILayout.EndHorizontal();
+            }
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("ID de lobby:", Ui.Label, GUILayout.Width(110));
+            m_LobbyId = GUILayout.TextField(m_LobbyId, GUILayout.Width(250));
+            if (GUILayout.Button("Unirse por ID", GUILayout.Width(140)) && ulong.TryParse(m_LobbyId.Trim(), out var id))
+                SteamLobby.Instance.Join(new CSteamID(id));
+            GUILayout.EndHorizontal();
+            GUILayout.Label("También podés aceptar la invitación desde el chat de Steam (Shift+Tab en el juego compilado).", Ui.Tiny);
+
+            GUILayout.Space(12);
+            DrawMicSettings();
+            GUILayout.Space(8);
+            if (!string.IsNullOrEmpty(net.Status)) GUILayout.Label(net.Status, Ui.Label);
+            if (SteamLobby.Instance != null && !string.IsNullOrEmpty(SteamLobby.Instance.Error))
+                GUILayout.Label("<color=#ff8080>" + SteamLobby.Instance.Error + "</color>", Ui.Label);
+            GUILayout.EndArea();
+        }
+
+        static void DrawMicSettings()
+        {
+            GUILayout.BeginHorizontal();
+            var devices = Microphone.devices;
+            string current = VoiceNet.MicDevice;
+            if (string.IsNullOrEmpty(current)) current = PlayerPrefs.GetString("senal_mic", devices.Length > 0 ? devices[0] : "(ninguno)");
+            GUILayout.Label("Micrófono: " + current, Ui.Label);
+            if (devices.Length > 1 && GUILayout.Button("Cambiar", GUILayout.Width(100)))
+            {
+                int i = (System.Array.IndexOf(devices, current) + 1) % devices.Length;
+                PlayerPrefs.SetString("senal_mic", devices[i]);
+                VoiceNet.SetMicDevice(devices[i]);
+            }
+            GUILayout.EndHorizontal();
+            if (!string.IsNullOrEmpty(VoiceNet.MicError)) GUILayout.Label("<color=#ff8080>" + VoiceNet.MicError + "</color>", Ui.Tiny);
+        }
+
+        // ================= menú de pausa / lobby =================
+        void DrawPauseMenu(SenalNet net)
+        {
+            var gs = GameState.Instance;
+            var local = SenalPlayer.Local;
+            float W = Ui.Width;
+            Ui.Fill(new Rect(W / 2 - 320, 60, 640, 600), new Color(0f, 0f, 0f, 0.88f));
+            GUILayout.BeginArea(new Rect(W / 2 - 300, 75, 600, 580));
+            GUILayout.Label(gs != null && gs.CurrentPhase.Value == Phase.Lobby ? "BÚNKER · LOBBY" : "MENÚ", Ui.Title);
+
+            GUILayout.Label("<b>Jugadores</b>", Ui.Label);
+            foreach (var p in SenalPlayer.All)
+            {
+                string role = p.IsOperatorRole ? "OPERADOR" : "campo";
+                string state = gs != null && gs.IsNight && !p.Alive.Value ? " (muerto)" : "";
+                string host = p.OwnerClientId == Unity.Netcode.NetworkManager.ServerClientId ? " [host]" : "";
+                GUILayout.Label($"· {p.DisplayName}{host} — {role}{state}", Ui.Label);
+            }
+
+            if (gs != null && gs.CurrentPhase.Value == Phase.Lobby)
+            {
+                GUILayout.Space(6);
+                if (local.IsOperatorRole) { if (GUILayout.Button("Prefiero salir afuera (campo)", GUILayout.Height(32))) gs.ClaimOperatorRpc(false); }
+                else if (GUILayout.Button("Quiero ser el Operador", GUILayout.Height(32))) gs.ClaimOperatorRpc(true);
+
+                if (net.IsHost)
+                {
+                    if (GUILayout.Button("EMPEZAR LA NOCHE", GUILayout.Height(40))) { gs.StartNightRpc(); MenuOpen = false; }
+                }
+                else GUILayout.Label("Esperando a que el host empiece la noche.", Ui.Label);
+            }
+            if (gs != null && (gs.CurrentPhase.Value == Phase.Won || gs.CurrentPhase.Value == Phase.Lost) && net.IsHost)
+            {
+                if (GUILayout.Button("Volver al búnker (lobby)", GUILayout.Height(36))) { gs.BackToLobbyRpc(); MenuOpen = false; }
+            }
+
+            if (net.CurrentMode == SenalNet.Mode.Steam && SteamLobby.Instance.InLobby)
+            {
+                GUILayout.Space(6);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Invitar amigos (Steam)", GUILayout.Height(30))) SteamLobby.Instance.Invite();
+                if (GUILayout.Button("Copiar ID del lobby", GUILayout.Height(30))) GUIUtility.systemCopyBuffer = SteamLobby.Instance.CurrentLobby.m_SteamID.ToString();
+                GUILayout.EndHorizontal();
+            }
+
+            GUILayout.Space(8);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"Sensibilidad del mouse: {SenalConfig.Get.mouseSensitivity:0.0}", Ui.Label, GUILayout.Width(260));
+            SenalConfig.Get.mouseSensitivity = GUILayout.HorizontalSlider(SenalConfig.Get.mouseSensitivity, 0.3f, 6f);
+            GUILayout.EndHorizontal();
+            DrawMicSettings();
+            VoiceNet.MicMuted = GUILayout.Toggle(VoiceNet.MicMuted, " Micrófono abierto silenciado (M)");
+
+            GUILayout.Space(8);
+            GUILayout.Label("<b>Controles</b>  WASD moverse · Shift correr (hace ruido) · E usar · F linterna · V radio · M silenciar micrófono · G grito de prueba · Tab/Esc menú · F3 depuración (host)", Ui.Tiny);
+            GUILayout.FlexibleSpace();
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Volver al juego", GUILayout.Height(34))) MenuOpen = false;
+            if (GUILayout.Button("Desconectar", GUILayout.Height(34))) { MenuOpen = false; net.Disconnect(); }
+            GUILayout.EndHorizontal();
+            GUILayout.EndArea();
+        }
+
+        // ================= HUD =================
+        void DrawHud()
+        {
+            var gs = GameState.Instance;
+            var local = SenalPlayer.Local;
+            float W = Ui.Width, H = Ui.VirtualHeight;
+            if (gs == null || local == null) return;
+            var phase = gs.CurrentPhase.Value;
+
+            // Mira
+            if (!MenuOpen) Ui.Fill(new Rect(W / 2 - 2, H / 2 - 2, 4, 4), new Color(1f, 1f, 1f, 0.6f));
+
+            // Rol
+            string role = local.IsOperatorRole ? "OPERADOR" : "CAMPO";
+            if (phase == Phase.Night && !local.Alive.Value) role = "FANTASMA";
+            Ui.Shadowed(new Rect(16, 10, 400, 30), role, Ui.Label);
+
+            if (phase == Phase.Lobby)
+            {
+                string op = "nadie";
+                foreach (var p in SenalPlayer.All) if (p.IsOperatorRole) op = p.DisplayName;
+                Ui.Shadowed(new Rect(16, 34, 700, 60), $"Estás en el búnker. Operador: <b>{op}</b>.  Apretá <b>Tab</b> para elegir rol{(SenalNet.Instance.IsHost ? " y empezar la noche" : "")}.", Ui.Label);
+            }
+
+            // Aviso de interacción
+            if (local.Focus != null && !MenuOpen)
+            {
+                string prompt = local.Focus.Prompt(local);
+                if (!string.IsNullOrEmpty(prompt)) Ui.Shadowed(new Rect(W / 2 - 300, H / 2 + 30, 600, 30), prompt, Ui.Prompt);
+            }
+
+            // Anuncios
+            float y = 60;
+            foreach (var a in GameState.Announcements)
+            {
+                float age = Time.time - a.time;
+                if (age > 9f) continue;
+                Ui.Shadowed(new Rect(W / 2 - 400, y, 800, 28), a.text, Ui.Prompt);
+                y += 28;
+            }
+
+            if (phase == Phase.Night)
+            {
+                if (!local.Alive.Value)
+                    Ui.Shadowed(new Rect(W / 2 - 400, H - 140, 800, 30), "Te atraparon. Mirás como fantasma (WASD, espacio, ctrl). Los vivos no te escuchan.", Ui.Prompt);
+                else if (local.CarriedPiece.Value >= 0)
+                    Ui.Shadowed(new Rect(W / 2 - 300, H - 140, 600, 30), "Llevás una pieza: buscá la antena.", Ui.Prompt);
+                if (local.IsOperatorRole)
+                    Ui.Shadowed(new Rect(16, 34, 700, 30), $"Energía {gs.Power.Value:0}%  ·  Antena {gs.Delivered.Value}/{gs.PiecesTotal.Value}  ·  E en la consola para ver cámaras y mapa", Ui.Label);
+            }
+            if (phase == Phase.Won || phase == Phase.Lost)
+            {
+                Ui.Shadowed(new Rect(0, H / 2 - 120, W, 60), phase == Phase.Won ? "¡LA ANTENA TRANSMITE!" : "SE PERDIÓ LA SEÑAL", Ui.Big);
+                Ui.Shadowed(new Rect(0, H / 2 - 60, W, 30), SenalNet.Instance.IsHost ? "Tab: menú para volver al búnker" : "Esperando al host...", Ui.Center);
+            }
+
+            // Micrófono y radio
+            float by = H - 70;
+            string mic = VoiceNet.MicMuted ? "Micrófono abierto: SILENCIADO (M)" : (VoiceNet.SendingProximity ? "Micrófono abierto: <color=#80ff80>hablando</color>" : "Micrófono abierto (M)");
+            Ui.Shadowed(new Rect(16, by, 400, 24), mic, Ui.Label);
+            Ui.Bar(new Rect(16, by + 26, 200, 10), VoiceNet.MicLevel * 8f, VoiceNet.MicLevel > SenalConfig.Get.voiceActivationThreshold ? Color.green : Color.gray);
+            bool radioOk = VoiceNet.CanUseRadio(local);
+            string radio = !radioOk ? "Radio: sin señal" : VoiceNet.SendingRadio ? "<color=#ff5050>● RADIO TRANSMITIENDO</color>" : "Radio: mantené V";
+            Ui.Shadowed(new Rect(240, by + 14, 400, 24), radio, Ui.Label);
+
+            // Quién habla por radio (lo que suena del otro lado ya tiene retraso)
+            float rx = W - 260, ry = H - 40;
+            foreach (var p in SenalPlayer.All)
+            {
+                var pb = p.GetComponent<VoicePlayback>();
+                if (pb == null || !pb.RadioActive) continue;
+                Ui.Shadowed(new Rect(rx, ry, 250, 24), $"<color=#ff8080>[radio] {p.DisplayName}</color>", Ui.Label);
+                ry -= 24;
+            }
+
+            // Nombres de otros jugadores cercanos (ayuda a probar; con niebla casi no se ven)
+            var cam = Camera.main;
+            if (cam != null)
+            {
+                foreach (var p in SenalPlayer.All)
+                {
+                    if (p == local) continue;
+                    if (phase == Phase.Night && !p.Alive.Value && local.Alive.Value) continue;
+                    float d = Vector3.Distance(cam.transform.position, p.transform.position);
+                    if (d > 7f) continue;
+                    var gp = Ui.WorldToGui(cam, p.transform.position + Vector3.up * 2.1f, out bool front);
+                    if (!front) continue;
+                    var pb = p.GetComponent<VoicePlayback>();
+                    string speaking = pb != null && pb.ProximityActive ? " (habla)" : "";
+                    Ui.Shadowed(new Rect(gp.x - 100, gp.y - 12, 200, 24), p.DisplayName + speaking, Ui.Center);
+                }
+            }
+        }
+
+        // ================= depuración (host) =================
+        void DrawDebug()
+        {
+            var gs = GameState.Instance;
+            var c = CreatureAI.Instance;
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("<b>DEPURACIÓN (F3)</b>");
+            if (gs != null) sb.AppendLine($"fase {gs.CurrentPhase.Value} · energía {gs.Power.Value:0} · puertas {System.Convert.ToString(gs.DoorsClosed.Value, 2)} · fusibles {System.Convert.ToString(gs.BlownFuses.Value, 2)}");
+            if (c != null)
+            {
+                var cell = ZoneLayout.WorldToCell(c.transform.position);
+                sb.AppendLine($"criatura: {c.CurrentState.Value} en celda {cell} · {c.DebugText}");
+            }
+            sb.AppendLine("ruidos recientes:");
+            foreach (var n in NoiseSystem.Recent)
+            {
+                var src = n.sourceClientId != NoiseSystem.NoSource ? SenalPlayer.Find(n.sourceClientId) : null;
+                sb.AppendLine($"  {n.kind} vol {n.loudness:0.00} {(src != null ? src.DisplayName : "")}");
+            }
+            Ui.Fill(new Rect(Ui.Width - 470, 50, 460, 300), new Color(0f, 0f, 0f, 0.7f));
+            GUI.Label(new Rect(Ui.Width - 460, 55, 440, 290), sb.ToString(), Ui.Tiny);
+        }
+    }
+}

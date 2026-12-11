@@ -1,0 +1,264 @@
+using System.Collections.Generic;
+using Unity.Collections;
+using Unity.Netcode;
+using Unity.Netcode.Components;
+using UnityEngine;
+
+namespace Senal
+{
+    /// <summary>
+    /// Jugador en primera persona. El movimiento lo manda el dueño (OwnerNetworkTransform);
+    /// todo lo que cambia el mundo se pide al host por RPC en GameState.
+    /// </summary>
+    [RequireComponent(typeof(CharacterController))]
+    public class SenalPlayer : NetworkBehaviour
+    {
+        public static readonly List<SenalPlayer> All = new List<SenalPlayer>();
+        public static SenalPlayer Local { get; private set; }
+        /// <summary>Lo prenden el menú y la consola para que el mouse no mueva la cámara.</summary>
+        public static bool UiBlocksInput;
+
+        public static SenalPlayer Find(ulong clientId)
+        {
+            for (int i = 0; i < All.Count; i++) if (All[i].OwnerClientId == clientId) return All[i];
+            return null;
+        }
+
+        public NetworkVariable<FixedString32Bytes> PlayerName = new NetworkVariable<FixedString32Bytes>(default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+        public NetworkVariable<bool> Alive = new NetworkVariable<bool>(true);
+        public NetworkVariable<int> CarriedPiece = new NetworkVariable<int>(-1);
+        public NetworkVariable<bool> FlashlightOn = new NetworkVariable<bool>(true, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+        public NetworkVariable<float> LookPitch = new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+
+        public string DisplayName
+        {
+            get
+            {
+                var n = PlayerName.Value.ToString();
+                return string.IsNullOrWhiteSpace(n) ? $"Jugador {OwnerClientId}" : n;
+            }
+        }
+
+        public bool IsOperatorRole => GameState.Instance != null && GameState.Instance.OperatorId.Value == OwnerClientId;
+        public Transform Head => m_Head;
+        public Interactable Focus { get; private set; }
+
+        CharacterController m_Cc;
+        Transform m_Head;
+        Light m_Flashlight;
+        GameObject m_Body, m_CarryVisual;
+        float m_Pitch, m_VerticalVelocity, m_PitchSendTimer;
+        bool m_Cranking, m_NeedsLobbyTeleport;
+
+        static SenalConfig Cfg => SenalConfig.Get;
+
+        void Awake()
+        {
+            m_Cc = GetComponent<CharacterController>();
+            m_Cc.height = 1.8f;
+            m_Cc.radius = 0.35f;
+            m_Cc.center = new Vector3(0f, 0.9f, 0f);
+
+            m_Body = new GameObject("Cuerpo");
+            m_Body.transform.SetParent(transform, false);
+            Procedural.Prim(PrimitiveType.Capsule, "Capsula", m_Body.transform, new Vector3(0f, 0.9f, 0f), new Vector3(0.7f, 0.9f, 0.7f), Color.gray, false);
+            Procedural.Box("Nariz", m_Body.transform, new Vector3(0f, 1.55f, 0.35f), new Vector3(0.2f, 0.12f, 0.25f), Color.black, false);
+
+            m_Head = new GameObject("Cabeza").transform;
+            m_Head.SetParent(transform, false);
+            m_Head.localPosition = new Vector3(0f, 1.6f, 0f);
+
+            var fl = new GameObject("Linterna");
+            fl.transform.SetParent(m_Head, false);
+            fl.transform.localPosition = new Vector3(0.25f, -0.15f, 0.2f);
+            m_Flashlight = fl.AddComponent<Light>();
+            m_Flashlight.type = LightType.Spot;
+            m_Flashlight.range = Cfg.flashlightRange;
+            m_Flashlight.spotAngle = Cfg.flashlightAngle;
+            m_Flashlight.intensity = 2.2f;
+            m_Flashlight.color = new Color(1f, 0.95f, 0.8f);
+            m_Flashlight.shadows = LightShadows.Soft;
+
+            m_CarryVisual = Procedural.Box("PiezaEnMano", m_Head, new Vector3(0.3f, -0.45f, 0.6f), new Vector3(0.35f, 0.35f, 0.35f), new Color(1f, 0.8f, 0.1f), false, 1.5f);
+            m_CarryVisual.SetActive(false);
+        }
+
+        public override void OnNetworkSpawn()
+        {
+            All.Add(this);
+            foreach (var r in m_Body.GetComponentsInChildren<Renderer>())
+                if (r.name == "Capsula") r.sharedMaterial = Procedural.Mat(Procedural.PlayerColor(OwnerClientId));
+
+            if (IsOwner)
+            {
+                Local = this;
+                PlayerName.Value = new FixedString32Bytes(Truncate(SenalNet.LocalPlayerName, 28));
+                var cam = Camera.main;
+                if (cam != null)
+                {
+                    cam.transform.SetParent(m_Head, false);
+                    cam.transform.localPosition = Vector3.zero;
+                    cam.transform.localRotation = Quaternion.identity;
+                    cam.nearClipPlane = 0.05f;
+                    cam.cullingMask &= ~(1 << Procedural.LayerOnlySecurityCams);
+                }
+                foreach (var r in m_Body.GetComponentsInChildren<Renderer>()) r.enabled = false;
+                // La aprobación de conexión ya pone al jugador en el búnker; si por algo
+                // apareció en otro lado, lo movemos en el primer Update.
+                m_NeedsLobbyTeleport = Vector3.Distance(transform.position, ZoneLayout.BunkerOrigin) > 20f;
+            }
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            All.Remove(this);
+            if (Local == this)
+            {
+                var cam = Camera.main;
+                if (cam != null && cam.transform.IsChildOf(transform)) cam.transform.SetParent(null, true);
+                Local = null;
+            }
+        }
+
+        static string Truncate(string s, int n) => string.IsNullOrEmpty(s) ? "" : (s.Length <= n ? s : s.Substring(0, n));
+
+        [Rpc(SendTo.Owner)]
+        public void TeleportOwnerRpc(Vector3 position, float yaw)
+        {
+            DoTeleport(position, yaw);
+        }
+
+        void DoTeleport(Vector3 position, float yaw)
+        {
+            m_Cc.enabled = false;
+            var rot = Quaternion.Euler(0f, yaw, 0f);
+            transform.SetPositionAndRotation(position, rot);
+            m_VerticalVelocity = 0f;
+            var nt = GetComponent<NetworkTransform>();
+            if (nt != null && IsSpawned) nt.Teleport(position, rot, transform.localScale);
+            m_Cc.enabled = true;
+        }
+
+        void Update()
+        {
+            if (!IsSpawned) return;
+            bool alive = Alive.Value;
+            bool localAlive = Local == null || Local.Alive.Value;
+
+            // Los muertos no se ven (salvo para otros muertos, como fantasmas).
+            if (!IsOwner) m_Body.SetActive(alive || !localAlive);
+            m_Flashlight.enabled = FlashlightOn.Value && alive;
+            m_CarryVisual.SetActive(alive && CarriedPiece.Value >= 0);
+            if (!IsOwner) m_Head.localRotation = Quaternion.Euler(LookPitch.Value, 0f, 0f);
+
+            if (IsOwner) OwnerUpdate(alive);
+        }
+
+        void OwnerUpdate(bool alive)
+        {
+            float dt = Time.deltaTime;
+            if (m_NeedsLobbyTeleport)
+            {
+                m_NeedsLobbyTeleport = false;
+                DoTeleport(GameState.LobbySpot(All.IndexOf(this)), 180f);
+            }
+            bool input = !UiBlocksInput;
+
+            if (input)
+            {
+                var md = Inp.MouseDelta * Cfg.mouseSensitivity;
+                transform.Rotate(0f, md.x, 0f, Space.Self);
+                m_Pitch = Mathf.Clamp(m_Pitch - md.y, -85f, 85f);
+                m_Head.localRotation = Quaternion.Euler(m_Pitch, 0f, 0f);
+            }
+
+            m_PitchSendTimer -= dt;
+            if (m_PitchSendTimer <= 0f && Mathf.Abs(LookPitch.Value - m_Pitch) > 1f)
+            {
+                LookPitch.Value = m_Pitch;
+                m_PitchSendTimer = 0.1f;
+            }
+
+            Vector3 wish = Vector3.zero;
+            if (input)
+            {
+                if (Inp.Held(KeyCode.W)) wish += Vector3.forward;
+                if (Inp.Held(KeyCode.S)) wish += Vector3.back;
+                if (Inp.Held(KeyCode.A)) wish += Vector3.left;
+                if (Inp.Held(KeyCode.D)) wish += Vector3.right;
+            }
+            wish = Vector3.ClampMagnitude(wish, 1f);
+
+            if (!alive)
+            {
+                // Fantasma: vuela atravesando paredes.
+                if (m_Cc.enabled) m_Cc.enabled = false;
+                var fly = m_Head.TransformDirection(wish) * 7f;
+                if (input && Inp.Held(KeyCode.Space)) fly += Vector3.up * 5f;
+                if (input && Inp.Held(KeyCode.LeftControl)) fly += Vector3.down * 5f;
+                transform.position += fly * dt;
+                SetCranking(false);
+                Focus = null;
+                return;
+            }
+            if (!m_Cc.enabled) m_Cc.enabled = true;
+
+            bool sprint = input && Inp.Held(KeyCode.LeftShift);
+            var move = transform.TransformDirection(wish) * (sprint ? Cfg.sprintSpeed : Cfg.walkSpeed);
+            if (m_Cc.isGrounded) m_VerticalVelocity = -1f;
+            else m_VerticalVelocity -= 20f * dt;
+            move.y = m_VerticalVelocity;
+            m_Cc.Move(move * dt);
+
+            // Interacción
+            Focus = input ? FindFocus() : null;
+            var gs = GameState.Instance;
+            if (input && Focus != null && Inp.Down(KeyCode.E) && gs != null)
+            {
+                switch (Focus.kind)
+                {
+                    case InteractKind.Console:
+                        if (IsOperatorRole) OperatorConsole.Open();
+                        break;
+                    case InteractKind.Fuse:
+                        if (IsOperatorRole) gs.ResetFuseRpc(Focus.index);
+                        break;
+                    case InteractKind.Piece:
+                        gs.PickupRpc(Focus.index);
+                        break;
+                    case InteractKind.Antenna:
+                        gs.DeliverRpc();
+                        break;
+                }
+            }
+            bool crankNow = input && Focus != null && Focus.kind == InteractKind.Generator && Inp.Held(KeyCode.E) && IsOperatorRole;
+            SetCranking(crankNow);
+
+            if (input && Inp.Down(KeyCode.F)) FlashlightOn.Value = !FlashlightOn.Value;
+            if (input && Inp.Down(KeyCode.G) && gs != null) gs.ScreamTestRpc();
+        }
+
+        void SetCranking(bool on)
+        {
+            if (on == m_Cranking) return;
+            m_Cranking = on;
+            if (GameState.Instance != null) GameState.Instance.CrankRpc(on);
+        }
+
+        Interactable FindFocus()
+        {
+            var ray = new Ray(m_Head.position, m_Head.forward);
+            var hits = Physics.RaycastAll(ray, Cfg.interactDistance, ~0, QueryTriggerInteraction.Collide);
+            System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            Interactable best = null;
+            foreach (var h in hits)
+            {
+                if (h.collider.transform.IsChildOf(transform)) continue;
+                var it = h.collider.GetComponentInParent<Interactable>();
+                if (it != null && it.isActiveAndEnabled) { best = it; break; }
+                if (!h.collider.isTrigger) break; // una pared tapa lo que está detrás
+            }
+            return best;
+        }
+    }
+}
