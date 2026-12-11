@@ -113,7 +113,15 @@ namespace Senal
             {
                 var p = gs.Pieces[i];
                 if (p.state == PieceState.OnGround)
-                    blips.Add(new MapBlip { worldPosition = p.position, color = new Color(1f, 0.85f, 0.1f), label = "" });
+                {
+                    float left = gs.NeedsOperator.Value ? gs.RevealLeft(i) : 0f;
+                    blips.Add(new MapBlip
+                    {
+                        worldPosition = p.position,
+                        color = left > 0f ? new Color(1f, 1f, 0.5f) : new Color(1f, 0.75f, 0.1f),
+                        label = gs.NeedsOperator.Value ? (left > 0f ? $"P{i + 1} ({left:0}s)" : $"P{i + 1}") : ""
+                    });
+                }
             }
             foreach (var pl in SenalPlayer.All)
             {

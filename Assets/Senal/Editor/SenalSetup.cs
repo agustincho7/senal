@@ -114,7 +114,7 @@ namespace Senal.EditorTools
             {
                 m.EnableKeyword("_EMISSION");
                 m.SetColor("_EmissionColor", Color.white);
-                m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+                m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeIndirectEmission;
             }
             EditorUtility.SetDirty(m);
         }

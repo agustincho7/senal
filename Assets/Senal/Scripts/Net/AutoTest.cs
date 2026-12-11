@@ -1,0 +1,52 @@
+using System.Collections;
+using UnityEngine;
+
+namespace Senal
+{
+    /// <summary>
+    /// Prueba automática de las reglas del Operador. Sólo corre con:
+    ///   Senal.exe -senal-host -senal-autotest
+    /// El host se pone de Operador, empieza la noche, marca una pieza y escribe el resultado en el log.
+    /// </summary>
+    public class AutoTest : MonoBehaviour
+    {
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Boot()
+        {
+            if (System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-senal-autotest") < 0) return;
+            new GameObject("AutoTest").AddComponent<AutoTest>();
+        }
+
+        IEnumerator Start()
+        {
+            float t = Time.time + 10f;
+            while (GameState.Instance == null && Time.time < t) yield return null;
+            var gs = GameState.Instance;
+            if (gs == null) { Debug.LogError("[Prueba] No apareció el GameState."); yield break; }
+            gs.ClaimOperatorRpc(true);
+            yield return new WaitForSeconds(0.5f);
+            gs.StartNightRpc();
+            yield return new WaitForSeconds(0.5f);
+            Check("Noche empezada", gs.IsNight);
+            Check("Depende del Operador", gs.NeedsOperator.Value);
+            Check("Puertas cerradas", gs.DoorsClosed.Value == 7);
+            var open = ZoneLayout.ReachableWithDoorsClosed();
+            int behind = 0;
+            for (int i = 0; i < gs.Pieces.Count; i++)
+                if (!open.Contains(ZoneLayout.WorldToCell(gs.Pieces[i].position))) behind++;
+            Check($"Piezas detrás de puertas: {behind} de {gs.Pieces.Count}", behind >= Mathf.Min(SenalConfig.Get.minPiecesBehindDoors, gs.Pieces.Count));
+            Check("Piezas ocultas al empezar", !gs.IsRevealed(0));
+            float power = gs.Power.Value;
+            gs.MarkPieceRpc(0);
+            yield return new WaitForSeconds(0.5f);
+            Check("Pieza 1 visible tras marcarla", gs.IsRevealed(0));
+            Check($"La baliza gastó energía ({power:0} -> {gs.Power.Value:0})", gs.Power.Value < power);
+            gs.ToggleDoorRpc(0);
+            yield return new WaitForSeconds(0.5f);
+            Check("El Operador abrió la puerta A", !gs.IsDoorClosed(0));
+            Debug.Log("[Prueba] Fin.");
+        }
+
+        static void Check(string what, bool ok) => Debug.Log($"[Prueba] {(ok ? "OK " : "FALLA")} {what}");
+    }
+}

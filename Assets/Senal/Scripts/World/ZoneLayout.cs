@@ -28,10 +28,10 @@ namespace Senal
             "########################",
             "#p....#.....p#....#...p#",
             "#.##..#.###..#.##.#.##.#",
-            "#.#.1.a...#....#..c..#.#",
+            "#.#.1.....#....#.....#.#",
             "#.#.###...#.p###..#..#.#",
             "#.....#...#....#..#.p..#",
-            "###.###...####.#..###..#",
+            "###a#################c##",
             "#p..#.....R...........##",
             "#...#..####...####.....#",
             "#.###..#..#.M.#..#.###.#",
@@ -65,6 +65,28 @@ namespace Senal
         }
 
         public static bool IsWall(int x, int y) => Cell(x, y) == '#';
+
+        /// <summary>Celdas a las que se llega desde la salida (S) con todas las puertas cerradas.</summary>
+        public static HashSet<Vector2Int> ReachableWithDoorsClosed()
+        {
+            var start = Find('S');
+            var seen = new HashSet<Vector2Int> { start };
+            var queue = new Queue<Vector2Int>();
+            queue.Enqueue(start);
+            var dirs = new[] { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+            while (queue.Count > 0)
+            {
+                var c = queue.Dequeue();
+                foreach (var d in dirs)
+                {
+                    var n = c + d;
+                    if (seen.Contains(n) || !Walkable(n.x, n.y, 7)) continue;
+                    seen.Add(n);
+                    queue.Enqueue(n);
+                }
+            }
+            return seen;
+        }
 
         public static int DoorIndex(char c) => c >= 'a' && c <= 'c' ? c - 'a' : -1;
 

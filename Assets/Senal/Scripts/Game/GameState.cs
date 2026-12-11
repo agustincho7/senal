@@ -25,15 +25,18 @@ namespace Senal
         public Vector3 position;
         public ulong carrier;
         public byte state;
+        /// <summary>Hasta qué momento de la noche (NightTime) la pieza se ve en el campo. La marca el Operador.</summary>
+        public float revealUntil;
 
         public void NetworkSerialize<T>(BufferSerializer<T> s) where T : IReaderWriter
         {
             s.SerializeValue(ref position);
             s.SerializeValue(ref carrier);
             s.SerializeValue(ref state);
+            s.SerializeValue(ref revealUntil);
         }
 
-        public bool Equals(PieceState o) => position == o.position && carrier == o.carrier && state == o.state;
+        public bool Equals(PieceState o) => position == o.position && carrier == o.carrier && state == o.state && revealUntil == o.revealUntil;
     }
 
     /// <summary>
@@ -57,6 +60,14 @@ namespace Senal
         public NetworkVariable<float> NightTime = new NetworkVariable<float>(0f);
         public NetworkVariable<bool> GeneratorRunning = new NetworkVariable<bool>(false);
         public NetworkList<PieceState> Pieces;
+        /// <summary>Si los de campo dependen del Operador esta noche (hay Operador y está activado en la config).</summary>
+        public NetworkVariable<bool> NeedsOperator = new NetworkVariable<bool>(false);
+        /// <summary>Quién está esperando en la antena que el Operador ingrese el código (o MaxValue).</summary>
+        public NetworkVariable<ulong> PendingCarrier = new NetworkVariable<ulong>(ulong.MaxValue);
+        public NetworkVariable<float> PendingUntil = new NetworkVariable<float>(0f);
+
+        /// <summary>Código que ve el que está en la antena (sólo en su computadora; -1 si no hay).</summary>
+        public static int LocalCode = -1;
 
         /// <summary>Mensajes cortos para la pantalla (texto, hora local).</summary>
         public static readonly List<(string text, float time)> Announcements = new List<(string, float)>();
@@ -65,6 +76,8 @@ namespace Senal
         readonly float[] m_DoorCooldown = new float[3];
         float m_FuseTimer, m_SirenTimer, m_SirenNoiseTimer, m_PieceSyncTimer;
         ulong m_CrankingClient = ulong.MaxValue;
+        int m_PendingCode = -1;
+        float m_MarkCooldownUntil;
         NetworkObject m_Creature;
         readonly Dictionary<ulong, Vector3> m_LastPos = new Dictionary<ulong, Vector3>();
         readonly Dictionary<ulong, float> m_SprintNoiseTimer = new Dictionary<ulong, float>();
@@ -105,6 +118,16 @@ namespace Senal
         public bool OperatorRadioOnline => HasPower && FuseOk(FuseFlags.Radio);
         public bool IsDoorClosed(int i) => (DoorsClosed.Value & (1 << i)) != 0;
         public bool IsOperator(ulong clientId) => OperatorId.Value == clientId;
+        public bool HasPending => PendingCarrier.Value != ulong.MaxValue;
+
+        /// <summary>Una pieza en el piso se ve sólo mientras está marcada por el Operador.</summary>
+        public bool IsRevealed(int i)
+        {
+            if (i < 0 || i >= Pieces.Count) return false;
+            return !NeedsOperator.Value || Pieces[i].revealUntil > NightTime.Value;
+        }
+
+        public float RevealLeft(int i) => i >= 0 && i < Pieces.Count ? Mathf.Max(0f, Pieces[i].revealUntil - NightTime.Value) : 0f;
 
         public static string FuseName(FuseFlags f)
         {
@@ -207,6 +230,45 @@ namespace Senal
             else if (!on && m_CrankingClient == id) m_CrankingClient = ulong.MaxValue;
         }
 
+        /// <summary>Baliza: la pieza se ve en el campo un rato. Gasta energía y hace un ruido leve.</summary>
+        [Rpc(SendTo.Server)]
+        public void MarkPieceRpc(int piece, RpcParams p = default)
+        {
+            if (!SenderIsOperator(p) || piece < 0 || piece >= Pieces.Count) return;
+            var ps = Pieces[piece];
+            if (ps.state != PieceState.OnGround) return;
+            if (!HasPower || Power.Value < Cfg.markCost) { Announce("No hay energía para la baliza.", true); return; }
+            if (Time.time < m_MarkCooldownUntil) return;
+            m_MarkCooldownUntil = Time.time + Cfg.markCooldown;
+            Power.Value -= Cfg.markCost;
+            ps.revealUntil = NightTime.Value + Cfg.markDuration;
+            Pieces[piece] = ps;
+            NoiseSystem.Emit(ps.position, Cfg.markNoise, NoiseKind.Bang);
+            PlayBeaconRpc(ps.position + Vector3.up);
+        }
+
+        /// <summary>El Operador ingresa el código que le dictan por radio desde la antena.</summary>
+        [Rpc(SendTo.Server)]
+        public void ConfirmCodeRpc(int code, RpcParams p = default)
+        {
+            if (!SenderIsOperator(p) || !HasPending || m_PendingCode < 0) return;
+            if (!HasPower) { Announce("Sin energía la antena no recibe el código.", true); return; }
+            var antenna = ZoneLayout.CellCenter(ZoneLayout.Find('A')) + Vector3.up * 2f;
+            if (code == m_PendingCode)
+            {
+                var player = SenalPlayer.Find(PendingCarrier.Value);
+                ClearPending();
+                if (player != null) CompleteDelivery(player);
+                return;
+            }
+            Power.Value = Mathf.Max(0f, Power.Value - Cfg.wrongCodePowerCost);
+            NoiseSystem.Emit(antenna, Cfg.wrongCodeNoise, NoiseKind.Bang);
+            PlayBangRpc(antenna, 1f);
+            Announce("Código equivocado: la antena chilló. Hay un código nuevo.", false);
+            m_PendingCode = m_Rng.Next(100, 1000);
+            ShowCodeRpc(PendingCarrier.Value, m_PendingCode);
+        }
+
         [Rpc(SendTo.Server)]
         public void ResetFuseRpc(int fuse, RpcParams p = default)
         {
@@ -222,7 +284,7 @@ namespace Senal
             var player = SenalPlayer.Find(p.Receive.SenderClientId);
             if (player == null || !player.Alive.Value || player.IsOperatorRole || player.CarriedPiece.Value >= 0) return;
             var ps = Pieces[piece];
-            if (ps.state != PieceState.OnGround) return;
+            if (ps.state != PieceState.OnGround || !IsRevealed(piece)) return;
             if (Vector3.Distance(player.transform.position, ps.position) > Cfg.interactDistance + 1.5f) return;
             ps.state = PieceState.Carried;
             ps.carrier = player.OwnerClientId;
@@ -238,7 +300,23 @@ namespace Senal
             if (player == null || !player.Alive.Value || player.CarriedPiece.Value < 0) return;
             var antenna = ZoneLayout.CellCenter(ZoneLayout.Find('A'));
             if (Vector3.Distance(player.transform.position, antenna) > Cfg.interactDistance + 3f) return;
+            if (NeedsOperator.Value)
+            {
+                if (HasPending) return; // ya hay alguien esperando el código
+                PendingCarrier.Value = player.OwnerClientId;
+                PendingUntil.Value = NightTime.Value + Cfg.codeTimeout;
+                m_PendingCode = m_Rng.Next(100, 1000);
+                ShowCodeRpc(player.OwnerClientId, m_PendingCode);
+                Announce($"{player.DisplayName} está en la antena: dictale el código al Operador por radio.", false);
+                return;
+            }
+            CompleteDelivery(player);
+        }
+
+        void CompleteDelivery(SenalPlayer player)
+        {
             int i = player.CarriedPiece.Value;
+            if (i < 0) return;
             var ps = Pieces[i];
             ps.state = PieceState.Delivered;
             Pieces[i] = ps;
@@ -272,6 +350,27 @@ namespace Senal
             WorldBuilder.PlayOneShot3D(Procedural.BangClip, pos, volume);
         }
 
+        [Rpc(SendTo.ClientsAndHost)]
+        public void PlayBeaconRpc(Vector3 pos)
+        {
+            WorldBuilder.PlayOneShot3D(Procedural.BeepClip, pos, 1f);
+        }
+
+        /// <summary>El código sólo lo guarda la computadora del que está en la antena.</summary>
+        [Rpc(SendTo.ClientsAndHost)]
+        public void ShowCodeRpc(ulong carrier, int code)
+        {
+            LocalCode = NetworkManager.LocalClientId == carrier ? code : -1;
+        }
+
+        void ClearPending()
+        {
+            if (!HasPending && m_PendingCode < 0) return;
+            ShowCodeRpc(PendingCarrier.Value, -1);
+            PendingCarrier.Value = ulong.MaxValue;
+            m_PendingCode = -1;
+        }
+
         void Announce(string text, bool operatorOnly) => AnnounceRpc(text, operatorOnly);
 
         // ================= flujo de la noche (host) =================
@@ -281,7 +380,6 @@ namespace Senal
             var cfg = Cfg;
             m_Rng = new System.Random();
             Power.Value = cfg.startPower;
-            DoorsClosed.Value = 0;
             BlownFuses.Value = 0;
             LightsOn.Value = false;
             ActiveSiren.Value = -1;
@@ -292,20 +390,31 @@ namespace Senal
             m_CrankingClient = ulong.MaxValue;
             NoiseSystem.Clear();
 
-            // Sorteo de piezas
-            var candidates = ZoneLayout.FindAll('p');
-            Pieces.Clear();
-            int count = Mathf.Min(cfg.pieceCount, candidates.Count);
-            PiecesTotal.Value = count;
-            for (int i = 0; i < count; i++)
-            {
-                int k = m_Rng.Next(candidates.Count);
-                Pieces.Add(new PieceState { position = ZoneLayout.CellCenter(candidates[k]) + Vector3.up * 0.4f, carrier = ulong.MaxValue, state = PieceState.OnGround });
-                candidates.RemoveAt(k);
-            }
-
             // Si el Operador elegido se fue, no hay Operador (sirve para probar solo).
             if (!NetworkManager.ConnectedClients.ContainsKey(OperatorId.Value)) OperatorId.Value = ulong.MaxValue;
+            bool needsOp = cfg.fieldNeedsOperator && OperatorId.Value != ulong.MaxValue;
+            NeedsOperator.Value = needsOp;
+            ClearPending();
+            m_MarkCooldownUntil = 0f;
+            DoorsClosed.Value = needsOp && cfg.doorsStartClosed ? 7 : 0;
+
+            // Sorteo de piezas: algunas detrás de puertas, para que haga falta el Operador.
+            var all = ZoneLayout.FindAll('p');
+            var open = ZoneLayout.ReachableWithDoorsClosed();
+            var gated = all.FindAll(c => !open.Contains(c));
+            var free = all.FindAll(c => open.Contains(c));
+            Pieces.Clear();
+            int count = Mathf.Min(cfg.pieceCount, all.Count);
+            PiecesTotal.Value = count;
+            int behind = needsOp ? Mathf.Min(cfg.minPiecesBehindDoors, gated.Count, count) : 0;
+            for (int i = 0; i < count; i++)
+            {
+                var pool = i < behind ? gated : (free.Count + gated.Count > 0 ? (m_Rng.Next(free.Count + gated.Count) < free.Count ? free : gated) : free);
+                if (pool.Count == 0) pool = pool == free ? gated : free;
+                int k = m_Rng.Next(pool.Count);
+                Pieces.Add(new PieceState { position = ZoneLayout.CellCenter(pool[k]) + Vector3.up * 0.4f, carrier = ulong.MaxValue, state = PieceState.OnGround, revealUntil = 0f });
+                pool.RemoveAt(k);
+            }
 
             int e = 0;
             foreach (var pl in SenalPlayer.All)
@@ -326,12 +435,15 @@ namespace Senal
             }
 
             CurrentPhase.Value = Phase.Night;
-            Announce("Empieza la noche. Encuentren las piezas y conéctenlas a la antena.", false);
+            Announce(needsOp
+                ? "Empieza la noche. Las piezas no se ven hasta que el Operador las marca. Las puertas las abre él."
+                : "Empieza la noche. Encuentren las piezas y conéctenlas a la antena.", false);
             foreach (var h in HookRegistry.ServerHooks) h.OnNightStarted();
         }
 
         void EndNight(bool won)
         {
+            ClearPending();
             CurrentPhase.Value = won ? Phase.Won : Phase.Lost;
             LightsOn.Value = false;
             ActiveSiren.Value = -1;
@@ -345,7 +457,9 @@ namespace Senal
             if (!IsServer) return;
             if (m_Creature != null && m_Creature.IsSpawned) m_Creature.Despawn(true);
             m_Creature = null;
+            ClearPending();
             Pieces.Clear();
+            DoorsClosed.Value = 0;
             int i = 0;
             foreach (var pl in SenalPlayer.All)
             {
@@ -376,6 +490,7 @@ namespace Senal
                     ps.state = PieceState.OnGround;
                     ps.carrier = ulong.MaxValue;
                     ps.position = new Vector3(at.x, 0.4f, at.z);
+                    ps.revealUntil = NightTime.Value; // vuelve a quedar oculta: hay que marcarla otra vez
                     Pieces[i] = ps;
                 }
             }
@@ -474,6 +589,21 @@ namespace Senal
                     var ps = Pieces[pl.CarriedPiece.Value];
                     ps.position = pos;
                     Pieces[pl.CarriedPiece.Value] = ps;
+                }
+            }
+
+            // Antena esperando código: se cancela si el que espera se aleja, muere o se acaba el tiempo.
+            if (HasPending)
+            {
+                var pl = SenalPlayer.Find(PendingCarrier.Value);
+                var antenna = ZoneLayout.CellCenter(ZoneLayout.Find('A'));
+                if (pl == null || !pl.Alive.Value || pl.CarriedPiece.Value < 0 ||
+                    Vector3.Distance(pl.transform.position, antenna) > cfg.interactDistance + 5f)
+                    ClearPending();
+                else if (NightTime.Value > PendingUntil.Value)
+                {
+                    ClearPending();
+                    Announce("La antena se cansó de esperar el código. Volvé a intentar.", false);
                 }
             }
 

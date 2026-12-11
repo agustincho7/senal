@@ -243,6 +243,12 @@ namespace Senal
             {
                 if (!local.Alive.Value)
                     Ui.Shadowed(new Rect(W / 2 - 400, H - 140, 800, 30), "Te atraparon. Mirás como fantasma (WASD, espacio, ctrl). Los vivos no te escuchan.", Ui.Prompt);
+                else if (GameState.LocalCode >= 0)
+                {
+                    float left = Mathf.Max(0f, gs.PendingUntil.Value - gs.NightTime.Value);
+                    Ui.Shadowed(new Rect(0, H / 2 - 150, W, 60), $"CÓDIGO  {GameState.LocalCode}", Ui.Big);
+                    Ui.Shadowed(new Rect(W / 2 - 400, H / 2 - 90, 800, 30), $"Dictáselo al Operador por radio (mantené V). Quedan {left:0} s.", Ui.Prompt);
+                }
                 else if (local.CarriedPiece.Value >= 0)
                     Ui.Shadowed(new Rect(W / 2 - 300, H - 140, 600, 30), "Llevás una pieza: buscá la antena.", Ui.Prompt);
                 if (local.IsOperatorRole)

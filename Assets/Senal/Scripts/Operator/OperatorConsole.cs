@@ -12,6 +12,8 @@ namespace Senal
         public static bool IsOpen { get; private set; }
         public static int LastToggleFrame { get; private set; } = -1;
 
+        string m_CodeInput = "";
+        bool m_TypingCode;
         Texture2D m_Noise;
         Color32[] m_NoisePixels;
         float m_NoiseTimer;
@@ -46,9 +48,12 @@ namespace Senal
             if (!IsOpen) return;
 
             if (Time.frameCount != LastToggleFrame && (Inp.Down(KeyCode.E) || Inp.Down(KeyCode.Escape))) { Close(); return; }
-            if (Inp.Down(KeyCode.Alpha1)) SecurityCameras.Selected = 0;
-            if (Inp.Down(KeyCode.Alpha2)) SecurityCameras.Selected = 1;
-            if (Inp.Down(KeyCode.Alpha3)) SecurityCameras.Selected = 2;
+            if (!m_TypingCode)
+            {
+                if (Inp.Down(KeyCode.Alpha1)) SecurityCameras.Selected = 0;
+                if (Inp.Down(KeyCode.Alpha2)) SecurityCameras.Selected = 1;
+                if (Inp.Down(KeyCode.Alpha3)) SecurityCameras.Selected = 2;
+            }
 
             m_NoiseTimer -= Time.deltaTime;
             if (m_NoiseTimer <= 0f)
@@ -104,8 +109,10 @@ namespace Senal
             var map = new Rect(780, 60, Mathf.Max(300f, W - 800), 470);
             MapView.Draw(map, true);
             GUI.Label(new Rect(map.x, map.yMax + 4, map.width, 40), "Click en A/B/C: abrir o cerrar puerta.  Click en S: sirena (atrae a la criatura).  Amarillo: piezas.", Ui.Tiny);
+            if (gs.NeedsOperator.Value) DrawFieldSupport(gs, new Rect(map.x, map.yMax + 34, map.width, 160));
 
             // ---- Energía y sistemas ----
+            // (balizas y código de la antena: DrawFieldSupport)
             float y = 530;
             var cfg = SenalConfig.Get;
             GUI.Label(new Rect(20, y, 200, 24), $"Energía: {gs.Power.Value:0}%", Ui.Label);
@@ -156,6 +163,53 @@ namespace Senal
                 GUI.Label(new Rect(rx, y, 200, 24), $"{p.DisplayName} {state}", Ui.Label);
                 rx += 200;
             }
+        }
+
+        /// <summary>Balizas para mostrar piezas y teclado del código de la antena.</summary>
+        void DrawFieldSupport(GameState gs, Rect r)
+        {
+            var cfg = SenalConfig.Get;
+            float x = r.x, y = r.y;
+            GUI.Label(new Rect(x, y, 200, 24), "Balizas:", Ui.Label);
+            x += 70;
+            for (int i = 0; i < gs.Pieces.Count; i++)
+            {
+                var ps = gs.Pieces[i];
+                string label;
+                if (ps.state == PieceState.Delivered) label = $"P{i + 1} conectada";
+                else if (ps.state == PieceState.Carried) label = $"P{i + 1} la llevan";
+                else if (gs.RevealLeft(i) > 0f) label = $"P{i + 1} marcada {gs.RevealLeft(i):0}s";
+                else label = $"Marcar P{i + 1} (-{cfg.markCost:0})";
+                GUI.enabled = ps.state == PieceState.OnGround;
+                if (GUI.Button(new Rect(x, y, 120, 28), label, Ui.SmallButton)) gs.MarkPieceRpc(i);
+                GUI.enabled = true;
+                x += 124;
+                if (x + 120 > r.xMax) { x = r.x + 70; y += 32; }
+            }
+            y += 38;
+
+            m_TypingCode = gs.HasPending && GUI.GetNameOfFocusedControl() == "codigo";
+            if (!gs.HasPending)
+            {
+                m_CodeInput = "";
+                GUI.Label(new Rect(r.x, y, r.width, 24), "Antena: nadie esperando. La baliza también hace un ruido que oye la criatura.", Ui.Tiny);
+                return;
+            }
+            var carrier = SenalPlayer.Find(gs.PendingCarrier.Value);
+            float left = Mathf.Max(0f, gs.PendingUntil.Value - gs.NightTime.Value);
+            Ui.Fill(new Rect(r.x - 4, y - 4, r.width + 8, 70), new Color(0.3f, 0.2f, 0f, 0.6f));
+            GUI.Label(new Rect(r.x, y, r.width, 24), $"<color=#ffd040>ANTENA: {(carrier != null ? carrier.DisplayName : "?")} espera el código ({left:0} s). Pedíselo por radio.</color>", Ui.Label);
+            y += 28;
+            GUI.SetNextControlName("codigo");
+            m_CodeInput = GUI.TextField(new Rect(r.x, y, 90, 30), m_CodeInput, 3);
+            m_CodeInput = new string(System.Array.FindAll(m_CodeInput.ToCharArray(), char.IsDigit));
+            bool enter = Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return && GUI.GetNameOfFocusedControl() == "codigo";
+            if ((GUI.Button(new Rect(r.x + 100, y, 120, 30), "Confirmar") || enter) && m_CodeInput.Length == 3)
+            {
+                gs.ConfirmCodeRpc(int.Parse(m_CodeInput));
+                m_CodeInput = "";
+            }
+            GUI.Label(new Rect(r.x + 230, y + 4, r.width - 230, 24), $"Si le errás: chillido en la antena y -{cfg.wrongCodePowerCost:0} de energía.", Ui.Tiny);
         }
     }
 }

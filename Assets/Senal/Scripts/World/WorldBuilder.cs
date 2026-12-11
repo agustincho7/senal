@@ -310,7 +310,7 @@ namespace Senal
             // Piezas
             for (int i = 0; i < m_PieceViews.Count; i++)
             {
-                bool show = night && gs.Pieces != null && i < gs.Pieces.Count && gs.Pieces[i].state == PieceState.OnGround;
+                bool show = night && gs.Pieces != null && i < gs.Pieces.Count && gs.Pieces[i].state == PieceState.OnGround && gs.IsRevealed(i);
                 if (m_PieceViews[i].activeSelf != show) m_PieceViews[i].SetActive(show);
                 if (show)
                 {

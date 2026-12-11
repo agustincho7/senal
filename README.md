@@ -88,6 +88,16 @@ elegí quién es **Operador** y el host aprieta **EMPEZAR LA NOCHE**.
 encontrar y conectar en la **antena** (torre con luz roja). El Operador sabe dónde están
 las piezas; los de campo no. Si conectan todas, ganan. Si atrapan a todos, pierden.
 
+**Sin el Operador no se gana.** Si alguien es Operador (se puede apagar en `SenalConfig`):
+- Las piezas **no se ven** en la niebla hasta que el Operador las marca con una **baliza**
+  desde la consola. Dura unos segundos, gasta energía y pita: la criatura también lo oye.
+- La **antena** no acepta la pieza sola: al que la lleva le aparece un **código de 3 cifras**
+  y se lo tiene que dictar al Operador por radio, que lo escribe en la consola.
+  Si le erra, la antena chilla (atrae a la criatura) y sale un código nuevo.
+- Las **puertas arrancan cerradas**: la zona norte y el depósito del sudeste sólo se abren
+  desde la consola, y siempre hay piezas ahí.
+- Sin Operador (prueba en solitario) todo queda abierto como antes.
+
 **Operador.** No sale del búnker.
 - **Consola** (E frente al escritorio): 3 cámaras, mapa con piezas y jugadores,
   puertas (A, B, C), 2 sirenas, reflectores.

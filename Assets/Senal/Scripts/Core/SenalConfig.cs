@@ -74,6 +74,26 @@ namespace Senal
         [Header("Objetivo")]
         [Range(1, 6)] public int pieceCount = 4;
 
+        [Header("Dependencia del Operador (lo usa el host)")]
+        [Tooltip("Si hay Operador, los de campo no pueden ganar sin él. Sin Operador (prueba en solitario) todo queda abierto.")]
+        public bool fieldNeedsOperator = true;
+        [Tooltip("Energía que gasta marcar una pieza con la baliza.")]
+        public float markCost = 6f;
+        [Tooltip("Segundos que una pieza queda visible después de marcarla.")]
+        public float markDuration = 25f;
+        public float markCooldown = 4f;
+        [Tooltip("La baliza también hace un ruido leve que la criatura escucha.")]
+        public float markNoise = 0.35f;
+        [Tooltip("Segundos que espera la antena a que el Operador ingrese el código.")]
+        public float codeTimeout = 40f;
+        [Tooltip("Código equivocado: golpe de estática en la antena que la criatura escucha.")]
+        public float wrongCodeNoise = 1.2f;
+        public float wrongCodePowerCost = 5f;
+        [Tooltip("Las puertas arrancan cerradas: sólo el Operador abre la zona norte y el depósito sudeste.")]
+        public bool doorsStartClosed = true;
+        [Tooltip("Cuántas piezas se sortean, como mínimo, detrás de una puerta.")]
+        [Range(0, 6)] public int minPiecesBehindDoors = 2;
+
         static SenalConfig s_Instance;
         public static SenalConfig Get
         {

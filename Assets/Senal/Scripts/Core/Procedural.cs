@@ -149,6 +149,15 @@ namespace Senal
             });
         }
 
+        static AudioClip s_Beep;
+        /// <summary>Pitido de la baliza (tres bips agudos).</summary>
+        public static AudioClip BeepClip => s_Beep != null ? s_Beep : (s_Beep = Make("baliza", 0.9f, (i, t) =>
+        {
+            float local = Mathf.Repeat(t, 0.3f);
+            float env = local < 0.15f ? 1f - local / 0.15f : 0f;
+            return Mathf.Sin(t * 1800f * Mathf.PI * 2f) * 0.45f * env;
+        }));
+
         /// <summary>Clic de la radio al empezar o terminar de transmitir.</summary>
         public static AudioClip Click()
         {
