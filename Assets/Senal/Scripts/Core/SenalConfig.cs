@@ -234,7 +234,9 @@ namespace Senal
         public float firecrackerNoise = 2.5f;
         public float flashlightSnatchRange = 2.5f;
         public float flashlightSnatchCooldown = 10f;
-        [Tooltip("Si dos hablan por radio a la vez, se tapan con un chillido que también suena en las radios.")]
+        [Tooltip("Si dos hablan por radio a la vez, se tapan con un chillido. Apagado: aturdía (pedido de Agustin).")]
+        public bool radioJamEnabled = false;
+        [Tooltip("Ruido que hace ese chillido en las radios de los de campo (sólo si radioJamEnabled).")]
         public float radioJamNoise = 0.5f;
 
         [Header("Operador: altavoces y portazo (lo usa el host)")]

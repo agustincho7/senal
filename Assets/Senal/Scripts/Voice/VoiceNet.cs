@@ -195,7 +195,7 @@ namespace Senal
             if (spk >= 0 && (!speaker.IsOperatorRole || !CanUseRadio(speaker) || spk >= ZoneLayout.Speakers.Length)) { spk = -1; flags = (byte)(flags & 0x0F & ~FlagSpeaker); }
 
             // Dos radios a la vez se pisan.
-            if (radio && !ghost)
+            if (radio && !ghost && SenalConfig.Get.radioJamEnabled)
             {
                 float now = Time.time;
                 foreach (var kv in s_LastRadio)
