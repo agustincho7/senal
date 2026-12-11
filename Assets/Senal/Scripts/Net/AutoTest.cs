@@ -44,6 +44,15 @@ namespace Senal
             gs.ToggleDoorRpc(0);
             yield return new WaitForSeconds(0.5f);
             Check("El Operador abrió la puerta A", !gs.IsDoorClosed(0));
+            power = gs.Power.Value;
+            gs.CrankRpc(true);
+            yield return new WaitForSeconds(3f);
+            gs.CrankRpc(false);
+            yield return new WaitForSeconds(0.3f);
+            Check($"El generador carga ({power:0.0} -> {gs.Power.Value:0.0} en 3 s, a {1f / Time.smoothDeltaTime:0} FPS)", gs.Power.Value > power + 10f);
+            power = gs.Power.Value;
+            yield return new WaitForSeconds(5f);
+            Check($"La energía baja sola ({power:0.0} -> {gs.Power.Value:0.0} en 5 s)", gs.Power.Value < power);
             Debug.Log("[Prueba] Fin.");
         }
 

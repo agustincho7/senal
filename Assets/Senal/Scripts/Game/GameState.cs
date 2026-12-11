@@ -78,6 +78,7 @@ namespace Senal
         ulong m_CrankingClient = ulong.MaxValue;
         int m_PendingCode = -1;
         float m_MarkCooldownUntil;
+        float m_PowerDelta;
         NetworkObject m_Creature;
         readonly Dictionary<ulong, Vector3> m_LastPos = new Dictionary<ulong, Vector3>();
         readonly Dictionary<ulong, float> m_SprintNoiseTimer = new Dictionary<ulong, float>();
@@ -512,13 +513,18 @@ namespace Senal
             NightTime.Value += dt;
 
             // Energía
-            float power = Power.Value;
+            // Se acumula el cambio y se manda cuando suma algo: antes se comparaba sólo el cambio
+            // de un cuadro, y con muchos FPS nunca pasaba el umbral (el generador no cargaba).
             float drain = cfg.drainBasePerSecond + (LightsOn.Value ? cfg.drainLightsPerSecond : 0f);
             bool cranking = m_CrankingClient != ulong.MaxValue && m_CrankingClient == OperatorId.Value;
             if (GeneratorRunning.Value != cranking) GeneratorRunning.Value = cranking;
-            if (cranking) power += cfg.generatorChargePerSecond * dt;
-            power = Mathf.Clamp(power - drain * dt, 0f, cfg.maxPower);
-            if (Mathf.Abs(power - Power.Value) > 0.05f || power <= 0f) Power.Value = power;
+            m_PowerDelta += ((cranking ? cfg.generatorChargePerSecond : 0f) - drain) * dt;
+            float power = Mathf.Clamp(Power.Value + m_PowerDelta, 0f, cfg.maxPower);
+            if (Mathf.Abs(m_PowerDelta) > 0.1f || power <= 0f)
+            {
+                Power.Value = power;
+                m_PowerDelta = 0f;
+            }
             if (Power.Value <= 0f && LightsOn.Value)
             {
                 LightsOn.Value = false;
