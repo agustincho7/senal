@@ -68,6 +68,11 @@ namespace Senal
             //   Senal.exe -senal-host          crea partida local
             //   Senal.exe -senal-join 1.2.3.4  se une por IP
             //   +connect_lobby <id>            lo pone Steam al aceptar una invitación con el juego cerrado
+            // Steam se inicia al abrir el juego (si está abierto): así figura "jugando a Spacewar"
+            // y las invitaciones del chat de Steam llegan aunque todavía no hayas creado un lobby.
+            if (m_Steam.Init()) Debug.Log($"[Señal] Steam iniciado como {LocalPlayerName}.");
+            else Debug.Log($"[Señal] Steam no disponible: {m_Steam.Error} (el modo local funciona igual).");
+
             var args = Environment.GetCommandLineArgs();
             for (int i = 0; i < args.Length; i++)
             {
