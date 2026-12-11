@@ -30,6 +30,62 @@ namespace Senal
         float Rand(float a, float b) => a + (float)m_Rng.NextDouble() * (b - a);
         static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
 
+        // ---- percepción "humana" ----
+        // Un bot no sabe dónde están las piezas: las tiene que ver (con línea de vista y a la distancia que
+        // alumbra la linterna) o que se las marque el Operador. Recuerda por dónde pasó para no
+        // re-explorar lo mismo, y de vez en cuando se frena a mirar alrededor como haría una persona.
+        readonly HashSet<int> m_KnownPieces = new HashSet<int>();
+        readonly HashSet<Vector2Int> m_Visited = new HashSet<Vector2Int>();
+        float m_LookAroundUntil, m_NextSeeCheck;
+        public int KnownPieces => m_KnownPieces.Count;
+
+        void ResetKnowledge() { m_KnownPieces.Clear(); m_Visited.Clear(); m_LookAroundUntil = 0f; }
+
+        bool KnowsPiece(GameState gs, int i)
+        {
+            var ps = gs.Pieces[i];
+            if (ps.state != PieceState.OnGround) return false;
+            if (gs.NeedsOperator.Value)
+                return gs.IsRevealed(i); // en el campo sólo se ven si el Operador las marca (y él avisa por radio)
+            return m_KnownPieces.Contains(i);
+        }
+
+        void LookForPieces(GameState gs)
+        {
+            if (Time.time < m_NextSeeCheck) return;
+            m_NextSeeCheck = Time.time + 0.4f;
+            var here = ZoneLayout.WorldToCell(transform.position);
+            for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) m_Visited.Add(new Vector2Int(here.x + dx, here.y + dy));
+            if (gs.NeedsOperator.Value) return;
+            float range = m_P.FlashlightOn.Value ? Cfg.botSeePieceRange : Cfg.botSeePieceRange * 0.45f;
+            for (int i = 0; i < gs.Pieces.Count; i++)
+            {
+                var ps = gs.Pieces[i];
+                if (ps.state != PieceState.OnGround || m_KnownPieces.Contains(i)) continue;
+                if (Vector3.Distance(Flat(transform.position), Flat(ps.position)) > range) continue;
+                if (CreatureAI.LineOfSight(Flat(transform.position), Flat(ps.position), gs.DoorsClosed.Value)) m_KnownPieces.Add(i);
+            }
+        }
+
+        /// <summary>Elige a dónde explorar: una zona cercana que todavía no recorrió.</summary>
+        Vector3 ExploreGoal()
+        {
+            var here = ZoneLayout.WorldToCell(transform.position);
+            int r = ZoneLayout.ScaledCells(8);
+            Vector2Int best = here; float bestScore = float.MinValue;
+            for (int k = 0; k < 14; k++)
+            {
+                var c = ZoneLayout.RandomWalkableNear(here, r, m_Rng);
+                float d = Vector2Int.Distance(c, here);
+                if (d < 2f) continue;
+                int unseen = 0;
+                for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) if (!m_Visited.Contains(new Vector2Int(c.x + dx, c.y + dy))) unseen++;
+                float score = unseen * 2f - d * 0.25f + Rand(0f, 2f);
+                if (score > bestScore) { bestScore = score; best = c; }
+            }
+            return ZoneLayout.CellCenter(best);
+        }
+
         // ---- banco de pruebas ----
         /// <summary>Títere: no decide nada, sólo va adonde le ordenan (sin hacer ruido salvo al correr).</summary>
         public bool Puppet;
@@ -69,7 +125,7 @@ namespace Senal
         {
             if (!m_P.IsSpawned || !m_P.IsServer) return;
             var gs = GameState.Instance;
-            if (gs == null || !gs.IsNight || !m_P.Alive.Value) { Current = Mode.Explore; m_HasGoal = false; return; }
+            if (gs == null || !gs.IsNight || !m_P.Alive.Value) { Current = Mode.Explore; m_HasGoal = false; if (gs != null && !gs.IsNight) ResetKnowledge(); return; }
             float dt = Time.deltaTime;
             var c = CreatureAI.Instance;
             float dc = c != null ? Vector3.Distance(Flat(c.transform.position), Flat(transform.position)) : 999f;
@@ -115,6 +171,7 @@ namespace Senal
                     else if (!gs.HasPending && Time.time > m_RetryDeliver) { gs.Deliver(m_P); m_RetryDeliver = Time.time + 5f; }
                     break;
                 default:
+                    LookForPieces(gs);
                     ThinkTask(gs);
                     break;
             }
@@ -133,6 +190,7 @@ namespace Senal
             }
             if (Current != Mode.Flee && Current != Mode.GoHide) m_Sprint = Time.time < m_SprintUntil;
 
+            if (Time.time < m_LookAroundUntil && Current == Mode.Explore) return; // se frenó a mirar
             if (m_HasGoal) Move(gs, dt);
         }
 
@@ -191,16 +249,16 @@ namespace Senal
             if (Current == Mode.GetPiece && m_TargetPiece >= 0 && m_TargetPiece < gs.Pieces.Count)
             {
                 var ps = gs.Pieces[m_TargetPiece];
-                if (ps.state != PieceState.OnGround || !gs.IsRevealed(m_TargetPiece)) SetMode(Mode.Explore);
+                if (!KnowsPiece(gs, m_TargetPiece)) SetMode(Mode.Explore);
                 else if (!m_HasGoal) { m_Goal = Flat(ps.position); m_HasGoal = true; }
-                if (Current == Mode.GetPiece && ps.state == PieceState.OnGround && gs.IsRevealed(m_TargetPiece) && Vector3.Distance(Flat(transform.position), Flat(ps.position)) < Cfg.interactDistance) gs.Pickup(m_P, m_TargetPiece);
+                if (Current == Mode.GetPiece && KnowsPiece(gs, m_TargetPiece) && Vector3.Distance(Flat(transform.position), Flat(ps.position)) < Cfg.interactDistance) gs.Pickup(m_P, m_TargetPiece);
                 return;
             }
-            int bestP = -1; float bd = 40f;
+            int bestP = -1; float bd = float.MaxValue;
             for (int i = 0; i < gs.Pieces.Count; i++)
             {
                 var ps = gs.Pieces[i];
-                if (ps.state != PieceState.OnGround || !gs.IsRevealed(i)) continue;
+                if (!KnowsPiece(gs, i)) continue;
                 float d = Vector3.Distance(Flat(transform.position), Flat(ps.position));
                 if (d < bd) { bd = d; bestP = i; }
             }
@@ -214,7 +272,9 @@ namespace Senal
             if (Current != Mode.Explore) SetMode(Mode.Explore);
             if (!m_HasGoal || Arrived(1.5f))
             {
-                m_Goal = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(transform.position), 8, m_Rng));
+                // Como una persona: a veces se frena a mirar antes de seguir.
+                if (m_HasGoal && Roll(Cfg.botLookAroundChance)) m_LookAroundUntil = Time.time + Rand(1f, 3.5f);
+                m_Goal = ExploreGoal();
                 m_HasGoal = true;
             }
         }
@@ -224,7 +284,7 @@ namespace Senal
             if (Current != Mode.Explore) SetMode(Mode.Explore);
             if (!m_HasGoal || Arrived(1.5f))
             {
-                m_Goal = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(transform.position), 8, m_Rng));
+                m_Goal = ExploreGoal();
                 m_HasGoal = true;
             }
         }

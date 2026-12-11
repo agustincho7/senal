@@ -191,6 +191,9 @@ namespace Senal
         public void DirectorRetreat(Vector3 far, float seconds)
         {
             m_RetreatUntil = Time.time + seconds;
+            m_RetreatStart = Time.time;
+            m_RetreatGoal = far;
+            m_ReengagedAt = -1f;
             m_ChaseTarget = NoiseSystem.NoSource;
             m_Goal = far;
             m_HasGoal = true;
@@ -240,7 +243,7 @@ namespace Senal
             return best;
         }
 
-        static bool LineOfSight(Vector3 a, Vector3 b, int doors)
+        internal static bool LineOfSight(Vector3 a, Vector3 b, int doors)
         {
             float len = Vector3.Distance(a, b);
             for (float t = 0.5f; t < len; t += 0.5f)
@@ -274,7 +277,9 @@ namespace Senal
         Vector3 m_Goal;
         Vector2Int m_PathGoalCell = new Vector2Int(-99, -99);
         int m_PathDoorMask = -1;
-        float m_RepathTimer, m_LingerTimer, m_PoundTimer, m_LastHeardTime, m_KillCooldown;
+        float m_RepathTimer, m_LingerTimer, m_PoundTimer, m_LastHeardTime, m_KillCooldown, m_PoundFor, m_AvoidDoorsUntil;
+        float m_RetreatStart, m_ReengagedAt = -1f;
+        Vector3 m_RetreatGoal;
         ulong m_ChaseTarget = NoiseSystem.NoSource;
         bool m_HasGoal;
         System.Random m_Rng = SenalRandom.Make();
@@ -404,6 +409,17 @@ namespace Senal
             m_KillCooldown -= dt;
             bool grace = Time.time < m_GraceUntil;
             Director?.Tick(this, grace, dt);
+            // Si en pleno respiro se dio vuelta porque la tocaron, lo corre un momento y vuelve a irse.
+            if (m_ReengagedAt > 0f && Time.time - m_ReengagedAt > cfg.relaxChaseMaxSeconds)
+            {
+                m_ReengagedAt = -1f;
+                if (Director != null && Director.Relaxing && CurrentState.Value == State.Chase)
+                {
+                    float left = Mathf.Max(5f, m_RetreatUntil - Time.time);
+                    DirectorRetreat(m_RetreatGoal, left);
+                    DebugText = "vuelve a alejarse (es su respiro)";
+                }
+            }
             bool retreating = CurrentState.Value == State.Retreat;
 
             // Vista corta: si te ve, te persigue; si ya te perseguía, sabe exactamente dónde estás.
@@ -510,7 +526,12 @@ namespace Senal
                 else if (retreating)
                 {
                     // En el respiro sólo reacciona si alguien le hace ruido encima.
-                    if (validVictim && d < 5f && best.kind != NoiseKind.Siren) StartChase(best.sourceClientId, best.position, false);
+                    // (los primeros segundos ni eso: se está yendo y no se da vuelta por cualquier paso)
+                    if (validVictim && d < cfg.relaxReengageDistance && Time.time > m_RetreatStart + 3f && best.kind != NoiseKind.Siren)
+                    {
+                        StartChase(best.sourceClientId, best.position, false);
+                        m_ReengagedAt = Time.time;
+                    }
                 }
                 else if (best.kind == NoiseKind.Siren && m_IgnoreThisSiren)
                 {
@@ -607,7 +628,7 @@ namespace Senal
                             if (m_FeintTimer <= 0f)
                             {
                                 PickWander();
-                                m_Goal = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(transform.position), 8, m_Rng));
+                                m_Goal = ZoneLayout.CellCenter(ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(transform.position), ZoneLayout.ScaledCells(8), m_Rng));
                             }
                         }
                         break;
@@ -778,6 +799,33 @@ namespace Senal
             CurrentState.Value = State.Investigate;
         }
 
+        readonly List<Vector2Int> m_TmpPath = new List<Vector2Int>();
+
+        /// <summary>Deja de golpear una puerta cerrada y se va a algún lugar al que sí puede llegar.</summary>
+        void WanderAvoidingDoors(GameState gs, Vector2Int here, int doors, bool gaveUp)
+        {
+            m_PoundFor = 0f;
+            if (gaveUp)
+            {
+                m_AvoidDoorsUntil = Time.time + Cfg.poundAvoidSeconds;
+                DebugText = "se cansó de golpear la puerta";
+                CreatureLog.Event("CRIATURA se cansó de golpear la puerta y busca otro camino");
+            }
+            m_ChaseTarget = NoiseSystem.NoSource;
+            m_Queue.Clear();
+            SearchInfo = "";
+            var goal = here;
+            for (int k = 0; k < 16; k++)
+            {
+                var c = ZoneLayout.RandomWalkableNear(here, ZoneLayout.ScaledCells(10), m_Rng);
+                if (c != here && ZoneLayout.FindPath(here, c, doors, m_TmpPath)) { goal = c; break; }
+            }
+            m_Goal = ZoneLayout.CellCenter(goal);
+            m_HasGoal = true;
+            m_PathGoalCell = new Vector2Int(-99, -99);
+            CurrentState.Value = State.Wander;
+        }
+
         void PickWander()
         {
             var cfg = Cfg;
@@ -837,8 +885,24 @@ namespace Senal
                 if (!ZoneLayout.Walkable(next.x, next.y, doors))
                 {
                     // Buscando o alejándose no golpea puertas: elige otro punto.
-                    if (CurrentState.Value == State.Search || CurrentState.Value == State.Retreat) { m_Goal = transform.position; return; }
+                    if (CurrentState.Value == State.Search) { if (m_Queue.Count > 0) NextSearchPoint(); else WanderAvoidingDoors(gs, here, doors, false); return; }
+                    if (CurrentState.Value == State.Retreat)
+                    {
+                        // Su lugar de respiro quedó detrás de una puerta: se va a otro lado lejos, sin golpear.
+                        for (int k = 0; k < 16; k++)
+                        {
+                            var c = ZoneLayout.RandomWalkableNear(here, ZoneLayout.ScaledCells(12), m_Rng);
+                            if (c != here && ZoneLayout.FindPath(here, c, doors, m_TmpPath)) { m_Goal = ZoneLayout.CellCenter(c); m_RetreatGoal = m_Goal; break; }
+                        }
+                        m_PathGoalCell = new Vector2Int(-99, -99);
+                        return;
+                    }
                     if (CurrentState.Value == State.CheckLocker) { PickWander(); return; }
+                    // Hace poco se cansó de esta puerta: busca otro camino en vez de volver a golpear.
+                    if (Time.time < m_AvoidDoorsUntil) { WanderAvoidingDoors(gs, here, doors, false); return; }
+                    // Golpeó un buen rato y no abrió nadie: se cansa y se va (como el Alien, no se queda para siempre).
+                    m_PoundFor += dt;
+                    if (m_PoundFor > Cfg.poundGiveUpSeconds) { WanderAvoidingDoors(gs, here, doors, true); return; }
                     // Puerta cerrada adelante: golpear.
                     if (CurrentState.Value != State.Pound) CurrentState.Value = State.Pound;
                     m_PoundTimer -= dt;
@@ -854,6 +918,7 @@ namespace Senal
                 if (Vector3.Distance(Flat(target), Flat(transform.position)) < 0.4f) m_PathIndex++;
             }
 
+            m_PoundFor = 0f;
             if (CurrentState.Value == State.Pound) CurrentState.Value = m_ChaseTarget != NoiseSystem.NoSource ? State.Chase : State.Investigate;
             // (Feint y Ambush no pasan por Pound: Feint pisa puertas igual que Chase.)
 

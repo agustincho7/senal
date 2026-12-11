@@ -54,6 +54,29 @@ namespace Senal
         };
 
         public static int Width => Map[0].Length;
+
+        /// <summary>Celdas transitables del mapa de pruebas actual (24x24). Es la referencia de "escala 1".</summary>
+        public const int ReferenceOpenCells = 329;
+        static float s_MapScale = -1f;
+        /// <summary>
+        /// Qué tan grande es el mapa comparado con el de pruebas (1 = igual; 2 = el doble de ancho).
+        /// Se usa para todo lo que depende de la geografía (a dónde se retira la criatura, qué tan vaga es
+        /// una pista, cuánto exploran los bots). Lo que depende de los sentidos (vista, oído) no se escala.
+        /// </summary>
+        public static float MapScale
+        {
+            get
+            {
+                if (s_MapScale > 0f) return s_MapScale;
+                int open = 0;
+                for (int y = 0; y < Height; y++) for (int x = 0; x < Width; x++) if (Cell(x, y) != '#') open++;
+                s_MapScale = Mathf.Max(0.5f, Mathf.Sqrt(open / (float)ReferenceOpenCells));
+                return s_MapScale;
+            }
+        }
+        /// <summary>Distancia en metros escalada al tamaño del mapa.</summary>
+        public static float Scaled(float meters) => meters * MapScale;
+        public static int ScaledCells(int cells) => Mathf.Max(1, Mathf.RoundToInt(cells * MapScale));
         public static int Height => Map.Length;
         public static Vector3 Origin => Vector3.zero;
 

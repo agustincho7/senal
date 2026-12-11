@@ -194,7 +194,7 @@ namespace Senal
             if (Time.time >= m_NextRebalance && TryRebalance(c)) return;
 
             // Pistas: sólo si anda sin rumbo, y más seguido si hace mucho que nadie la ve.
-            bool bored = BoredFor > cfg.boredSeconds;
+            bool bored = BoredFor > cfg.boredSeconds * ZoneLayout.MapScale;
             if (Time.time < m_NextHint) return;
             // Aburrida (nadie cerca hace rato): corta la búsqueda que esté haciendo y la acerca.
             if (!c.WantsHint && !(bored && c.CurrentState.Value == CreatureAI.State.Search)) return;
@@ -203,8 +203,8 @@ namespace Senal
             var target = PickTarget();
             if (target == null) return;
             // Cuanto más aburrida, más precisa la pista.
-            float k01 = Mathf.Clamp01(BoredFor / (cfg.boredSeconds * 2f));
-            float radius = Mathf.Lerp(cfg.hintRadiusMax, cfg.hintRadiusMin, k01);
+            float k01 = Mathf.Clamp01(BoredFor / (cfg.boredSeconds * ZoneLayout.MapScale * 2f));
+            float radius = Mathf.Lerp(ZoneLayout.Scaled(cfg.hintRadiusMax), cfg.hintRadiusMin, k01);
             float a = (float)m_Rng.NextDouble() * Mathf.PI * 2f;
             float r = radius * (0.4f + 0.6f * (float)m_Rng.NextDouble());
             var center = target.transform.position + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r);
@@ -259,7 +259,7 @@ namespace Senal
             if (alive < 2 || sum < cfg.menaceMax * 5f || max / sum < cfg.pressureRebalanceShare || least == null) return false;
             m_NextRebalance = Time.time + cfg.hintIntervalSeconds;
             Rebalances++;
-            float radius = cfg.hintRadiusMax * 0.75f;
+            float radius = ZoneLayout.Scaled(cfg.hintRadiusMax) * 0.75f;
             var cell = ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(least.transform.position), Mathf.CeilToInt(radius / ZoneLayout.CellSize), m_Rng);
             var center = ZoneLayout.CellCenter(cell);
             m_LastTarget = least.Id;
@@ -306,13 +306,13 @@ namespace Senal
             float bestD = -1f;
             for (int i = 0; i < 40; i++)
             {
-                var cell = ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(from), 40, m_Rng);
+                var cell = ZoneLayout.RandomWalkableNear(ZoneLayout.WorldToCell(from), ZoneLayout.ScaledCells(40), m_Rng);
                 var pos = ZoneLayout.CellCenter(cell);
                 float minD = 999f;
                 foreach (var p in SenalPlayer.All)
                     if (p.Alive.Value && !p.IsOperatorRole) minD = Mathf.Min(minD, Vector3.Distance(Flat(p.transform.position), pos));
                 if (minD > bestD) { bestD = minD; best = pos; }
-                if (minD >= Cfg.relaxMinDistance && i > 10) break;
+                if (minD >= ZoneLayout.Scaled(Cfg.relaxMinDistance) && i > 10) break;
             }
             return best;
         }

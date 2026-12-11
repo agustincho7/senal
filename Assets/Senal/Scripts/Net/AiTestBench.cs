@@ -210,6 +210,10 @@ namespace Senal
             return l;
         }
 
+        /// <summary>Distancias "de geografía" (lejos/cerca en el mapa) escaladas al tamaño del mapa.
+        /// Las de percepción (lo que la criatura ve u oye) quedan en metros fijos.</summary>
+        static float S(float meters) => ZoneLayout.Scaled(meters);
+
         static Vector3 CellAtDistance(Vector3 from, float min, float max, System.Random rng)
         {
             var c = WalkableCells().Where(p => { float d = Dist(p, from); return d >= min && d <= max; }).ToList();
@@ -235,7 +239,7 @@ namespace Senal
             Line($"Armario elegido: {L + 1}. El bot se esconde 3 veces sin que la criatura lo vea.");
             for (int k = 0; k < 3; k++)
             {
-                Cr.BenchPlace(CellAtDistance(front, 35f, 70f, rng));
+                Cr.BenchPlace(CellAtDistance(front, S(35f), S(70f), rng));
                 Put(bot, front);
                 yield return new WaitForSeconds(0.3f);
                 Gs.EnterLocker(bot, L);
@@ -249,7 +253,7 @@ namespace Senal
             yield return new WaitForSeconds(0.3f);
             Gs.EnterLocker(bot, L);
             bot.HoldingBreath.Value = true; // aguanta siempre: no la puede oír
-            Cr.BenchPlace(CellAtDistance(front, 35f, 70f, rng));
+            Cr.BenchPlace(CellAtDistance(front, S(35f), S(70f), rng));
             float t0 = Time.time, found = -1f;
             string how = "";
             while (Time.time - t0 < 180f && found < 0f)
@@ -302,8 +306,9 @@ namespace Senal
             var rng = new System.Random(m_Seed + 20);
             var bot = Bots()[0];
             bot.GetComponent<BotBrain>().Puppet = true;
+            bot.BenchImmortal = true; // si la atrapa, termina la noche y el escenario no puede seguir
             var mStart = ZoneLayout.CellCenter(ZoneLayout.Find('M'));
-            var E = CellAtDistance(mStart, 25f, 60f, rng);
+            var E = CellAtDistance(mStart, S(25f), S(60f), rng);
             Line($"Ruta de escape: celda {ZoneLayout.WorldToCell(E)}. Se le escapan 3 veces ahí.");
             int escapes0 = Cr.Director.Escapes;
             for (int k = 0; k < 7 && Cr.Director.Escapes - escapes0 < 3; k++)
@@ -324,7 +329,7 @@ namespace Senal
             // Medición: ¿pasa más tiempo cerca de E que lo esperable al azar?
             var cells = WalkableCells();
             float baseline = cells.Count(c => Dist(c, E) < 10f) / (float)cells.Count;
-            Cr.BenchPlace(CellAtDistance(E, 30f, 80f, rng));
+            Cr.BenchPlace(CellAtDistance(E, S(30f), S(80f), rng));
             int near = 0, samples = 0, patrols = 0; string lastInfo = "";
             float tm = Time.time;
             while (Time.time - tm < 200f)
@@ -475,15 +480,19 @@ namespace Senal
         // ================= partidas libres =================
         IEnumerator FreeRun(int seed, int bots, float minutes, RunMetrics m)
         {
-            yield return NewNight(seed, bots, 40f);
+            yield return NewNight(seed, bots, 40f, needsOperator: true);
             Line("");
             Line($"### Partida libre · semilla {seed} · {bots} bots · hasta {minutes:0} min");
             yield return Measure(m, minutes * 60f);
             m.Report(Line);
         }
 
-        IEnumerator Measure(RunMetrics m, float seconds)
+        IEnumerator Measure(RunMetrics m, float seconds, bool simulateOperator = true)
         {
+            simulateOperator &= Gs.NeedsOperator.Value;
+            var opRng = SenalRandom.Make();
+            m_OpNextMark = Time.time + 8f + (float)opRng.NextDouble() * 10f;
+            m_OpCodeAt = -1f;
             float t0 = Time.time;
             var alive = new Dictionary<SenalPlayer, bool>();
             foreach (var p in SenalPlayer.All) if (!p.IsOperatorRole) alive[p] = true;
@@ -497,6 +506,7 @@ namespace Senal
             {
                 float dt = Time.deltaTime, now = Time.time - t0;
                 KeepPowerSoft();
+                if (simulateOperator) OperatorTick(m, opRng);
                 var st = Cr.CurrentState.Value;
                 bool chasing = st == CreatureAI.State.Chase;
                 if (chasing && chaseStart < 0f) { chaseStart = now; if (m.FirstContact < 0f) m.FirstContact = now; }
@@ -528,6 +538,70 @@ namespace Senal
                 m.Hides = d.Hides; m.Escapes = d.Escapes; m.Decoys = d.Decoys;
             }
             m.BotUnsticks = Bots().Sum(b => b.GetComponent<BotBrain>().Unsticks) - unst0;
+        }
+
+        // ---- Operador simulado ----
+        // Imita a una persona en el búnker: cada tanto revisa cámaras y marca la pieza que tiene más cerca
+        // algún compañero (no siempre la mejor), y cuando le dictan el código tarda unos segundos en
+        // escribirlo y a veces se equivoca.
+        float m_OpNextMark, m_OpCodeAt, m_OpNextDoor;
+        int m_OpCode = -1;
+
+        void OperatorTick(RunMetrics m, System.Random rng)
+        {
+            float R(float a, float b) => a + (float)rng.NextDouble() * (b - a);
+            if (Time.time >= m_OpNextMark)
+            {
+                m_OpNextMark = Time.time + R(Cfg.benchOperatorMarkMin, Cfg.benchOperatorMarkMax);
+                var field = SenalPlayer.All.Where(p => p.Alive.Value && !p.IsOperatorRole).ToList();
+                var cand = Enumerable.Range(0, Gs.Pieces.Count)
+                    .Where(i => Gs.Pieces[i].state == PieceState.OnGround && !Gs.IsRevealed(i)).ToList();
+                if (field.Count > 0 && cand.Count > 0)
+                {
+                    int pick = rng.NextDouble() < 0.65
+                        ? cand.OrderBy(i => field.Min(p => Dist(p.transform.position, Gs.Pieces[i].position))).First()
+                        : cand[rng.Next(cand.Count)];
+                    Gs.MarkPieceRpc(pick);
+                    m.Marks++;
+                }
+            }
+            // Puertas: como una persona mirando el mapa, abre las que frenan a un compañero
+            // (si la criatura no está al lado) y a veces cierra una en la cara de la criatura en plena persecución.
+            if (Time.time >= m_OpNextDoor)
+            {
+                m_OpNextDoor = Time.time + 1f;
+                var field = SenalPlayer.All.Where(p => p.Alive.Value && !p.IsOperatorRole && p.HiddenIn.Value < 0).ToList();
+                var doors = ZoneLayout.Doors;
+                for (int d = 0; d < doors.Length; d++)
+                {
+                    var dp = ZoneLayout.CellCenter(doors[d]);
+                    float dCr = Cr != null ? Dist(Cr.transform.position, dp) : 999f;
+                    bool closed = (Gs.DoorsClosed.Value & (1 << d)) != 0;
+                    if (closed)
+                    {
+                        if (dCr > 12f && field.Any(p => Dist(p.transform.position, dp) < 7f) && rng.NextDouble() < 0.4)
+                        { Gs.ToggleDoorRpc(d); m.DoorMoves++; }
+                    }
+                    else if (Cr != null && Cr.CurrentState.Value == CreatureAI.State.Chase)
+                    {
+                        var t = SenalPlayer.Find(Cr.ChaseTarget);
+                        if (t == null) continue;
+                        float ct = Dist(Cr.transform.position, t.transform.position);
+                        if (dCr < 7f && dCr < ct && Dist(t.transform.position, dp) < ct && Dist(t.transform.position, dp) > 2f && rng.NextDouble() < 0.3)
+                        { Gs.ToggleDoorRpc(d); m.DoorMoves++; }
+                    }
+                }
+            }
+            int pending = Gs.BenchPendingCode;
+            if (pending >= 0 && pending != m_OpCode) { m_OpCode = pending; m_OpCodeAt = Time.time + R(4f, 10f); }
+            if (pending >= 0 && m_OpCodeAt > 0f && Time.time >= m_OpCodeAt)
+            {
+                bool typo = rng.NextDouble() < 0.1;
+                Gs.ConfirmCodeRpc(typo ? pending + 1 : pending);
+                if (typo) m.WrongCodes++;
+                m_OpCodeAt = -1f;
+                if (typo) m_OpCode = -1;
+            }
         }
 
         float m_PowerTimer;
@@ -563,6 +637,8 @@ namespace Senal
             m_Metrics["presion_max_jugador"] = (float)runs.Average(r => { var s = r.PressureShares(); return s.Count > 0 ? s.Values.Max() : 1f; });
             m_Metrics["criatura_trabada"] = runs.Sum(r => r.Stuck.Count);
             m_Metrics["duracion_prom_s"] = (float)runs.Average(r => r.Duration);
+            m_Metrics["escala_mapa"] = ZoneLayout.MapScale;
+            m_Metrics["ganadas_pct"] = runs.Count(r => r.Result == "ganaron") / (float)runs.Count;
             int shortRuns = runs.Count - longRuns.Count;
             Result("Partidas libres: hay contacto", longRuns.Count == 0 ? (bool?)null : contacts.Count == longRuns.Count,
                 $"{contacts.Count} de {longRuns.Count} partidas tuvieron persecución{(shortRuns > 0 ? $" ({shortRuns} terminaron antes de que la criatura arrancara: no cuentan)" : "")}");
@@ -580,7 +656,7 @@ namespace Senal
             public readonly Dictionary<string, float> ChaseByPlayer = new Dictionary<string, float>();
             public readonly Dictionary<string, float> MenaceByPlayer = new Dictionary<string, float>();
             public readonly Dictionary<string, int> HintsByPlayer = new Dictionary<string, int>();
-            public int Relaxes, Hints, Hides, Escapes, Decoys, BotUnsticks;
+            public int Relaxes, Hints, Hides, Escapes, Decoys, BotUnsticks, Marks, WrongCodes, DoorMoves;
             public string Result = "";
 
             public Dictionary<string, float> PressureShares()
@@ -594,7 +670,7 @@ namespace Senal
 
             public void Report(System.Action<string> line)
             {
-                line($"  resultado: {Result} · duró {Duration:0} s");
+                line($"  resultado: {Result} · duró {Duration:0} s · el Operador simulado marcó {Marks} piezas, movió puertas {DoorMoves} veces y se equivocó {WrongCodes} veces con el código");
                 line($"  primer contacto: {(FirstContact >= 0f ? $"{FirstContact:0} s" : "nunca")} · persecuciones {Chases.Count} (promedio {(Chases.Count > 0 ? Chases.Average() : 0):0.0} s, máx {(Chases.Count > 0 ? Chases.Max() : 0):0.0} s)");
                 line($"  ciclos tensión/calma (respiros): {Relaxes} · pistas del Director: {Hints}");
                 line($"  capturas: {(Captures.Count > 0 ? string.Join(", ", Captures) : "ninguna")}");

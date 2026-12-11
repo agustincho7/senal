@@ -11,6 +11,7 @@
       -Escenarios armario,busqueda   corre sólo esos (por defecto todos)
       -Saltear sirena        saltea escenarios (por ejemplo si se sacan las sirenas)
       -Cfg "creatureWanderSpeed=2.2,hearingThreshold=0.05"   prueba una variante de SenalConfig
+      -Minutos 10            tope de duración de cada partida libre (minutos de juego)
       -Barrido               prueba todas las variantes de Tools\variantes-ia.txt y las rankea por ritmo
 
   Resultados en Builds\Logs\banco\: un reporte por corrida, ultima.json (para comparar) e historial.csv.
@@ -23,6 +24,7 @@ param(
     [string]$Saltear = "",
     [string]$Cfg = "",
     [double]$Velocidad = 8,
+    [double]$Minutos = 10,
     [switch]$Barrido,
     [int]$PrimeraSemilla = 1
 )
@@ -38,9 +40,12 @@ $inv    = [System.Globalization.CultureInfo]::InvariantCulture
 
 # ---------------- qué es "buen ritmo" (editable) ----------------
 # Cada métrica tiene una banda ideal [min, max] y un ancho de tolerancia: dentro de la banda vale 1,
-# afuera va bajando hasta 0 a una distancia igual al ancho.
+# afuera va bajando hasta 0 a una distancia igual al ancho. Las marcadas con escala se estiran con el
+# tamaño del mapa (en un mapa el doble de ancho es normal tardar más en cruzarse con la criatura).
+# OJO: estas bandas miden partidas de bots; el ritmo "bueno" de verdad hay que validarlo con humanos.
+$script:EscalaMapa = 1.0
 $Bandas = [ordered]@{
-    "primer_contacto_s"         = @{ min = 35;  max = 90;  ancho = 60;  desc = "primer contacto (s)" }
+    "primer_contacto_s"         = @{ min = 35;  max = 90;  ancho = 60;  desc = "primer contacto (s)"; escala = $true }
     "persecucion_prom_s"        = @{ min = 4;   max = 15;  ancho = 10;  desc = "persecución promedio (s)" }
     "persecucion_max_s"         = @{ min = 0;   max = 40;  ancho = 30;  desc = "persecución más larga (s)" }
     "respiros_por_partida"      = @{ min = 1;   max = 4;   ancho = 1;   desc = "respiros por partida" }
@@ -48,14 +53,18 @@ $Bandas = [ordered]@{
     "presion_max_jugador"       = @{ min = 0;   max = 0.6; ancho = 0.4; desc = "presión del más castigado" }
     "partidas_con_contacto"     = @{ min = 1;   max = 1;   ancho = 0.5; desc = "partidas con contacto" }
     "criatura_trabada"          = @{ min = 0;   max = 0;   ancho = 3;   desc = "veces que se trabó" }
+    "duracion_prom_s"           = @{ min = 240; max = 600; ancho = 180; desc = "duración de la partida (s)"; escala = $true }
+    "ganadas_pct"               = @{ min = 0.3; max = 0.7; ancho = 0.3; desc = "partidas ganadas" }
 }
 
 function Get-BandScore([string]$k, [double]$v) {
     $b = $Bandas[$k]
     if ($null -eq $b -or $v -lt -0.5) { return $null }
-    if ($v -ge $b.min -and $v -le $b.max) { return 1.0 }
-    $d = if ($v -lt $b.min) { $b.min - $v } else { $v - $b.max }
-    return [Math]::Max(0.0, 1.0 - $d / $b.ancho)
+    $f = if ($b.escala) { $script:EscalaMapa } else { 1.0 }
+    $min = $b.min * $f; $max = $b.max * $f; $ancho = $b.ancho * $f
+    if ($v -ge $min -and $v -le $max) { return 1.0 }
+    $d = if ($v -lt $min) { $min - $v } else { $v - $max }
+    return [Math]::Max(0.0, 1.0 - $d / $ancho)
 }
 
 function Build-Game {
@@ -78,12 +87,12 @@ function Invoke-Bench([string]$cfg, [string]$scen, [string]$label) {
         $seed = $PrimeraSemilla + $i * 100
         Write-Host ("  [{0}] semilla {1} ({2}/{3})..." -f $label, $seed, ($i + 1), $Semillas)
         $sum = Join-Path $work "resumen_$seed.txt"; Remove-Item $sum -ErrorAction SilentlyContinue
-        $argList = @("-batchmode","-nographics","-senal-host","-senal-aitest","-seed",$seed,"-runs",$Partidas,
+        $argList = @("-batchmode","-nographics","-senal-host","-senal-aitest","-seed",$seed,"-runs",$Partidas,"-minutes",$Minutos.ToString($inv),
                   "-scenario",$scen,"-speed",$Velocidad.ToString($inv),"-summary",$sum,"-logFile",(Join-Path $work "juego_$seed.log"))
         if ($Saltear) { $argList += @("-skip", $Saltear) }
         if ($cfg)     { $argList += @("-cfg", $cfg) }
         $p = Start-Process $exe -ArgumentList $argList -PassThru
-        if (-not $p.WaitForExit(1800000)) { Stop-Process -Id $p.Id -Force; Write-Host "    se colgó: la corto" -ForegroundColor Red; continue }
+        if (-not $p.WaitForExit(900000)) { Stop-Process -Id $p.Id -Force; Write-Host "    se colgó: la corto" -ForegroundColor Red; continue }
         if (-not (Test-Path $sum)) { Write-Host "    no dejó resumen (ver juego_$seed.log)" -ForegroundColor Red; continue }
         foreach ($line in Get-Content $sum -Encoding UTF8) {
             $kv = $line -split "=", 2
@@ -109,6 +118,7 @@ function Invoke-Bench([string]$cfg, [string]$scen, [string]$label) {
     }
     $avg = [ordered]@{}
     foreach ($k in $metrics.Keys | Sort-Object) { if ($metrics[$k].Count -gt 0) { $avg[$k] = ($metrics[$k] | Measure-Object -Average).Average } }
+    if ($avg.Contains("escala_mapa")) { $script:EscalaMapa = $avg["escala_mapa"] }
     $scores = @()
     foreach ($k in $Bandas.Keys) { if ($avg.Contains($k)) { $s = Get-BandScore $k $avg[$k]; if ($null -ne $s) { $scores += $s } } }
     $passTotal = ($results.Values | ForEach-Object { $_.pass } | Measure-Object -Sum).Sum
@@ -132,7 +142,8 @@ function Format-Result($r) {
     $o += "Ritmo de las partidas libres (promedio):"
     foreach ($k in $r.metrics.Keys) {
         $b = $Bandas[$k]; $s = Get-BandScore $k $r.metrics[$k]
-        $extra = if ($b) { "   ideal {0}-{1} -> {2}" -f $b.min, $b.max, $(if ($s -eq 1) { "bien" } else { "fuera ({0:P0})" -f $s }) } else { "" }
+        $f = if ($b -and $b.escala) { $script:EscalaMapa } else { 1.0 }
+        $extra = if ($b) { "   ideal {0:0.##}-{1:0.##} -> {2}" -f ($b.min * $f), ($b.max * $f), $(if ($s -eq 1) { "bien" } else { "fuera ({0:P0})" -f $s }) } else { "" }
         $o += ("  {0,-28} {1,8:0.##}{2}" -f $k, $r.metrics[$k], $extra)
     }
     $o += ("Puntaje de ritmo: {0}/100 · escenarios aprobados: {1}%" -f $r.ritmo, $r.aprobados)

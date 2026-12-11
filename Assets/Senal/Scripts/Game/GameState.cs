@@ -281,6 +281,9 @@ namespace Senal
             PlayBeaconRpc(ps.position + Vector3.up);
         }
 
+        /// <summary>(Banco de pruebas) El código que está esperando la antena, para el Operador simulado.</summary>
+        public int BenchPendingCode => HasPending ? m_PendingCode : -1;
+
         /// <summary>El Operador ingresa el código que le dictan por radio desde la antena.</summary>
         [Rpc(SendTo.Server)]
         public void ConfirmCodeRpc(int code, RpcParams p = default)

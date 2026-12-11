@@ -168,6 +168,21 @@ namespace Senal
         public float botRepeatLockerChance = 0.6f;
         [Tooltip("Qué tan bien aguanta la respiración (0 nunca, 1 siempre que la criatura está cerca).")]
         public float botBreathSkill = 0.7f;
+        [Tooltip("En el respiro sólo se da vuelta si alguien hace ruido a menos de esta distancia (metros).")]
+        public float relaxReengageDistance = 2.5f;
+        [Tooltip("Si en el respiro se dio vuelta, cuánto persigue antes de volver a alejarse.")]
+        public float relaxChaseMaxSeconds = 5f;
+        [Tooltip("Cuántos segundos golpea una puerta cerrada antes de cansarse e irse por otro lado.")]
+        public float poundGiveUpSeconds = 8f;
+        [Tooltip("Después de cansarse, cuánto tiempo evita volver a golpear puertas.")]
+        public float poundAvoidSeconds = 20f;
+        [Tooltip("(Banco de pruebas) Cada cuántos segundos el Operador simulado marca una pieza.")]
+        public float benchOperatorMarkMin = 15f;
+        public float benchOperatorMarkMax = 35f;
+        [Tooltip("Hasta dónde ve un bot una pieza con la linterna prendida (sin linterna, menos de la mitad).")]
+        public float botSeePieceRange = 9f;
+        [Tooltip("Probabilidad de que un bot se frene a mirar alrededor al llegar a cada punto.")]
+        [Range(0, 1)] public float botLookAroundChance = 0.4f;
         public float botPanicDistance = 9f;
 
         [Header("Armarios (escondites)")]
