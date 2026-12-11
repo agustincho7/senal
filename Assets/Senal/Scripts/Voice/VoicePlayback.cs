@@ -19,6 +19,8 @@ namespace Senal
         AudioSource m_Click;
         float m_LastRadioRelease = -10f;
 
+        float m_LastInterference;
+        int m_Drop;
         static AudioClip s_Click;
         static AudioClip ClickClip => s_Click != null ? s_Click : (s_Click = Procedural.Click());
 
@@ -58,10 +60,37 @@ namespace Senal
             radio.AddComponent<AudioLowPassFilter>().cutoffFrequency = 3200f;
             radio.AddComponent<AudioDistortionFilter>().distortionLevel = 0.55f;
 
+            // Altavoz de la zona: no cuelga del jugador, se mueve adonde hable el Operador.
+            var spk = new GameObject("VozAltavoz");
+            m_SpeakerObj = spk.transform;
+            var ss = spk.AddComponent<AudioSource>();
+            ss.spatialBlend = 1f;
+            ss.rolloffMode = AudioRolloffMode.Linear;
+            ss.minDistance = 3f;
+            ss.maxDistance = 30f;
+            Speaker = spk.AddComponent<VoiceStream>();
+            spk.AddComponent<AudioHighPassFilter>().cutoffFrequency = 500f;
+            spk.AddComponent<AudioLowPassFilter>().cutoffFrequency = 2800f;
+            spk.AddComponent<AudioDistortionFilter>().distortionLevel = 0.7f;
+
             // El clic va en otro objeto para que no pase por VoiceStream (que lo multiplicaría por la voz).
             var click = new GameObject("ClicRadio");
             click.transform.SetParent(transform, false);
             m_Click = Procedural.Source(click, ClickClip, false, 0f, 10f, 0.6f);
+        }
+
+        public VoiceStream Speaker { get; private set; }
+        Transform m_SpeakerObj;
+
+        public void ReceiveSpeaker(Vector3 pos, float[] pcm)
+        {
+            m_SpeakerObj.position = pos;
+            Speaker.Push(pcm, pcm.Length);
+        }
+
+        void OnDestroy()
+        {
+            if (m_SpeakerObj != null) Destroy(m_SpeakerObj.gameObject);
         }
 
         public void Receive(bool proximity, bool radio, float[] pcm)
@@ -81,9 +110,21 @@ namespace Senal
                 var item = m_RadioQueue.Dequeue();
                 if (Time.time - m_LastRadioRelease > 0.4f) m_Click.Play();
                 m_LastRadioRelease = Time.time;
+                // Cortes: un pedacito se pierde (más si la criatura está cerca). Mantiene el ritmo con silencio.
+                float drop = SenalConfig.Get.radioDropoutChance + m_LastInterference * 0.35f;
+                if (m_Drop > 0 || Random.value < drop)
+                {
+                    m_Drop = m_Drop > 0 ? m_Drop - 1 : Random.Range(1, 4);
+                    System.Array.Clear(item.pcm, 0, item.pcm.Length);
+                }
                 Radio.Push(item.pcm, item.pcm.Length);
             }
-            Radio.StaticLevel = Interference();
+            float g = SenalAudio.VoiceGain;
+            Proximity.Gain = g;
+            if (Speaker != null) Speaker.Gain = g * 1.3f;
+            Radio.Gain = g;
+            m_LastInterference = Interference();
+            Radio.StaticLevel = m_LastInterference;
         }
 
         /// <summary>Estática según qué tan cerca está la criatura de quien habla o de quien escucha.</summary>

@@ -16,6 +16,12 @@ namespace Senal
     ///   1 2 3  cámaras de seguridad
     ///   R T  sirenas (índice 0 y 1)
     ///   L  reflector (se prende con "Luces")
+    ///   o  contenedor (obstáculo para esconderse: no se pasa, tapa la vista)
+    ///   H  armario contra la pared (escondite: se entra con E, la criatura los revisa)
+    ///   U  mesa o catre contra la pared (escondite bajo: se ve más, se oye más)
+    ///   K  máquina ruidosa (obstáculo; cuando anda tapa voces y pasos cerca)
+    ///   V W X Y Z  rejilla de conducto: cada letra aparece dos veces y une esas dos rejillas.
+    ///              Adentro se puede gatear (Q) hasta la otra punta y salir en otro cuarto.
     /// </summary>
     public static class ZoneLayout
     {
@@ -23,35 +29,106 @@ namespace Senal
         public const float WallHeight = 4f;
 
         // Fila 0 = norte.
-        static readonly string[] Map =
+        // Noche 1 · "Pueblo en la niebla"
+        static readonly string[] Town =
         {
             "########################",
-            "#p....#.....p#....#...p#",
+            "#p...H#..M..p#....#...p#",
             "#.##..#.###..#.##.#.##.#",
-            "#.#.1.a...#....#..c..#.#",
-            "#.#.###...#.p###..#..#.#",
-            "#.....#...#....#..#.p..#",
-            "###.###...####.#..###..#",
-            "#p..#.....R...........##",
+            "#.#.1....H#U..X#X....#U#",
+            "#.#.###...#.p###.H#..#.#",
+            "#....U#...#...H#..#.p.M#",
+            "###a#################c##",
+            "#p.H#...o.R.........o.##",
             "#...#..####...####.....#",
-            "#.###..#..#.M.#..#.###.#",
-            "#......#p.#...#..#...#.#",
-            "#.###..#..#...#.p#.#.#.#",
+            "#.###..#..#.M.#.V#V###.#",
+            "#U....H#pU#U.Y#Y.#...#.#",
+            "#.###.Z#Z.#...#Hp#.#.#.#",
             "#...#..##.##.##.##.#...#",
-            "#.p.#..........3.....#.#",
-            "#...####..A..........#p#",
+            "#.p.#...o...o..3..o.H#.#",
+            "#...####..A...o..o...#p#",
             "#..L...#.....######..#.#",
-            "#.####.#.##..#....#....#",
-            "#....#.......#.p..b..T.#",
-            "#.p..#.2##.#.#....#....#",
+            "#.####.#.##..#...H#....#",
+            "#..UW#W......#.p..b..T.#",
+            "#.p.H#.2##.#.#U...#....#",
             "#.##.#...#.#.######.##.#",
-            "#..#.###.#.#.......L...#",
-            "#..#.....#...###.......#",
-            "#p....L..#....S.......p#",
+            "#..#.###.#.#.......L..H#",
+            "#..#.....#..H###.o..o..#",
+            "#p....L..#....S...o...p#",
             "########################",
         };
 
+        // Noche 2 · "Fábrica": naves con máquinas (K) que hacen ruido y tapan voces y pasos.
+        static readonly string[] Factory =
+        {
+            "########################",
+            "#p..U#.M...K....K..#..p#",
+            "#....a..............c..#",
+            "#H...#..K....K......#.H#",
+            "#V...#.....R........#.W#",
+            "######..#######..####.##",
+            "#p..H#..#.p..U#..#....V#",
+            "#....#..#.....#..#....U#",
+            "#U...b.........1.......#",
+            "#W...#..#H....#..#..L..#",
+            "#....#..###.###..#..p..#",
+            "######.........M.###.###",
+            "#p.......#####.......X.#",
+            "#H....K..#.Y.#..K....#.#",
+            "#........#...#.......#U#",
+            "#.L..A...#U..#.....M...#",
+            "#.......2.........3....#",
+            "##.###.####.####.###.###",
+            "#..#X..#.......#..Y#...#",
+            "#..#...#..K....#...#..H#",
+            "#.p#..U#...T...#..U#.p.#",
+            "#..#H..#.......#...#...#",
+            "#...........S..........#",
+            "########################",
+        };
+
+        static readonly string[][] Maps = { Town, Factory };
+        public static readonly string[] MapNames = { "Pueblo en la niebla", "Fábrica" };
+        static string[] Map = Town;
+        /// <summary>Mapa que se está usando (índice en Maps).</summary>
+        public static int Current { get; private set; }
+        public static int MapCount => Maps.Length;
+
+        /// <summary>Cambia de mapa. Todo lo que se calculaba del mapa anterior se vuelve a calcular.</summary>
+        public static void Use(int index)
+        {
+            index = Mathf.Clamp(index, 0, Maps.Length - 1);
+            if (index == Current && Map == Maps[index]) return;
+            Current = index;
+            Map = Maps[index];
+            s_MapScale = -1f;
+            s_Lockers = null;
+        }
+
         public static int Width => Map[0].Length;
+
+        /// <summary>Celdas transitables del mapa de pruebas actual (24x24). Es la referencia de "escala 1".</summary>
+        public const int ReferenceOpenCells = 329;
+        static float s_MapScale = -1f;
+        /// <summary>
+        /// Qué tan grande es el mapa comparado con el de pruebas (1 = igual; 2 = el doble de ancho).
+        /// Se usa para todo lo que depende de la geografía (a dónde se retira la criatura, qué tan vaga es
+        /// una pista, cuánto exploran los bots). Lo que depende de los sentidos (vista, oído) no se escala.
+        /// </summary>
+        public static float MapScale
+        {
+            get
+            {
+                if (s_MapScale > 0f) return s_MapScale;
+                int open = 0;
+                for (int y = 0; y < Height; y++) for (int x = 0; x < Width; x++) if (Cell(x, y) != '#') open++;
+                s_MapScale = Mathf.Max(0.5f, Mathf.Sqrt(open / (float)ReferenceOpenCells));
+                return s_MapScale;
+            }
+        }
+        /// <summary>Distancia en metros escalada al tamaño del mapa.</summary>
+        public static float Scaled(float meters) => meters * MapScale;
+        public static int ScaledCells(int cells) => Mathf.Max(1, Mathf.RoundToInt(cells * MapScale));
         public static int Height => Map.Length;
         public static Vector3 Origin => Vector3.zero;
 
@@ -61,10 +138,33 @@ namespace Senal
         public static char Cell(int x, int y)
         {
             if (x < 0 || y < 0 || x >= Width || y >= Height) return '#';
-            return Map[y][x];
+            char c = Map[y][x];
+            return c == 'o' && !SenalConfig.Get.containersEnabled ? '.' : c;
         }
 
         public static bool IsWall(int x, int y) => Cell(x, y) == '#';
+
+        /// <summary>Celdas a las que se llega desde la salida (S) con todas las puertas cerradas.</summary>
+        public static HashSet<Vector2Int> ReachableWithDoorsClosed()
+        {
+            var start = Find('S');
+            var seen = new HashSet<Vector2Int> { start };
+            var queue = new Queue<Vector2Int>();
+            queue.Enqueue(start);
+            var dirs = new[] { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+            while (queue.Count > 0)
+            {
+                var c = queue.Dequeue();
+                foreach (var d in dirs)
+                {
+                    var n = c + d;
+                    if (seen.Contains(n) || !Walkable(n.x, n.y, 7)) continue;
+                    seen.Add(n);
+                    queue.Enqueue(n);
+                }
+            }
+            return seen;
+        }
 
         public static int DoorIndex(char c) => c >= 'a' && c <= 'c' ? c - 'a' : -1;
 
@@ -90,6 +190,7 @@ namespace Senal
         public static List<Vector2Int> FindAll(char c)
         {
             var list = new List<Vector2Int>();
+            if (c == 'o' && !SenalConfig.Get.containersEnabled) return list;
             for (int y = 0; y < Height; y++)
                 for (int x = 0; x < Width; x++)
                     if (Map[y][x] == c) list.Add(new Vector2Int(x, y));
@@ -105,13 +206,88 @@ namespace Senal
         public static Vector2Int[] Doors => new[] { Find('a'), Find('b'), Find('c') };
         public static Vector2Int[] Sirens => new[] { Find('R'), Find('T') };
         public static Vector2Int[] Cameras => new[] { Find('1'), Find('2'), Find('3') };
+        /// <summary>Altavoces del Operador: en cada cámara y cada sirena.</summary>
+        public static Vector2Int[] Speakers => new[] { Find('1'), Find('2'), Find('3'), Find('R'), Find('T') };
+        public static readonly string[] SpeakerNames = { "Altavoz cam 1", "Altavoz cam 2", "Altavoz cam 3", "Altavoz centro", "Altavoz este" };
+        // ---------- escondites (armarios, mesas y conductos) ----------
+        // Por historia el código los llama "Lockers"; cada uno tiene su tipo.
+        public enum HideKind { Locker, Table, Vent }
+        public const string HideChars = "HUVWXYZ";
+        static List<Vector2Int> s_Lockers;
+        public static List<Vector2Int> Lockers
+        {
+            get
+            {
+                if (s_Lockers != null) return s_Lockers;
+                s_Lockers = new List<Vector2Int>();
+                for (int y = 0; y < Height; y++)
+                    for (int x = 0; x < Width; x++)
+                        if (HideChars.IndexOf(Map[y][x]) >= 0) s_Lockers.Add(new Vector2Int(x, y));
+                return s_Lockers;
+            }
+        }
+        public static HideKind LockerKind(int i)
+        {
+            char c = Map[Lockers[i].y][Lockers[i].x];
+            return c == 'H' ? HideKind.Locker : c == 'U' ? HideKind.Table : HideKind.Vent;
+        }
+        /// <summary>La otra punta de un conducto (o -1 si no es un conducto).</summary>
+        public static int VentPartner(int i)
+        {
+            if (LockerKind(i) != HideKind.Vent) return -1;
+            char c = Map[Lockers[i].y][Lockers[i].x];
+            for (int j = 0; j < Lockers.Count; j++)
+                if (j != i && Map[Lockers[j].y][Lockers[j].x] == c) return j;
+            return -1;
+        }
+        public static string HideName(int i)
+        {
+            switch (LockerKind(i))
+            {
+                case HideKind.Table: return $"mesa {i + 1}";
+                case HideKind.Vent: return $"conducto {i + 1}";
+                default: return $"armario {i + 1}";
+            }
+        }
+
+        /// <summary>Hacia dónde está la pared en la que se apoya el escondite.</summary>
+        public static Vector3 LockerWallDir(int i)
+        {
+            var c = Lockers[i];
+            var dirs = new[] { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, -1), new Vector2Int(0, 1) };
+            foreach (var d in dirs)
+                if (IsWall(c.x + d.x, c.y + d.y) && Walkable(c.x - d.x, c.y - d.y, 0))
+                    return (CellCenter(c + d) - CellCenter(c)).normalized;
+            // En un pasillo angosto: cualquier pared sirve.
+            foreach (var d in dirs)
+                if (IsWall(c.x + d.x, c.y + d.y))
+                    return (CellCenter(c + d) - CellCenter(c)).normalized;
+            return Vector3.forward;
+        }
+        /// <summary>Centro del armario (adentro).</summary>
+        public static Vector3 LockerPos(int i) => CellCenter(Lockers[i]) + LockerWallDir(i) * (CellSize * 0.5f - 0.5f);
+        /// <summary>Lugar parado frente a la puerta.</summary>
+        public static Vector3 LockerFront(int i) => LockerPos(i) - LockerWallDir(i) * 1.4f;
+        /// <summary>Yaw de quien está adentro mirando hacia afuera.</summary>
+        public static float LockerYaw(int i) { var d = -LockerWallDir(i); return Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg; }
+        public static int NearestLocker(Vector3 pos, float maxDist)
+        {
+            int best = -1; float bd = maxDist;
+            for (int i = 0; i < Lockers.Count; i++)
+            {
+                float d = Vector3.Distance(new Vector3(pos.x, 0f, pos.z), LockerFront(i));
+                if (d < bd) { bd = d; best = i; }
+            }
+            return best;
+        }
+
         public static readonly string[] SirenNames = { "Sirena centro", "Sirena este" };
         public static readonly string[] DoorNames = { "Puerta A (noroeste)", "Puerta B (sudeste)", "Puerta C (noreste)" };
 
         public static bool Walkable(int x, int y, int doorsClosedMask)
         {
             char c = Cell(x, y);
-            if (c == '#') return false;
+            if (c == '#' || c == 'o' || c == 'K') return false;
             int d = DoorIndex(c);
             if (d >= 0 && (doorsClosedMask & (1 << d)) != 0) return false;
             return true;

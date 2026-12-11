@@ -1,0 +1,12 @@
+﻿# Variantes para el barrido de parámetros: .\Tools\banco-ia.ps1 -Barrido
+# Una por línea:  nombre | campo=valor,campo=valor   (campos de SenalConfig)
+# La primera variante siempre es la config actual, para comparar.
+
+criatura mas rapida      | creatureWanderSpeed=2.2
+criatura mas lenta       | creatureWanderSpeed=1.5
+oido mas fino            | hearingThreshold=0.05
+oido mas duro            | hearingThreshold=0.1
+director impaciente      | hintIntervalSeconds=12,boredSeconds=22
+director paciente        | hintIntervalSeconds=30,boredSeconds=50
+respiros cortos          | relaxMinSeconds=15,relaxMaxSeconds=25
+amenaza sube rapido      | menaceChasePerSecond=9,menaceProximityPerSecond=9
